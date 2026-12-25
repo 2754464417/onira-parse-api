@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-12';
+export const BUILD = 'wm-20261225-13';
 
 export const config = { api: { bodyParser: false } };
 
@@ -713,12 +713,24 @@ export default async function handler(req, res) {
   if (!/^https?:$/.test(u.protocol)) return res.status(400).json({ ok: false, error: '只支持 http/https' });
   if (privateHost(u.hostname)) return res.status(403).json({ ok: false, error: '不给取内网地址' });
 
+  /* 只出 1080 宽时没必要下 4000px 的巨图：微博图床的 mw2000 变体同样带水印、
+     位置比例一致，体积小一大截，取图 + 解码都快得多。 */
+  const wantWEarly = Math.max(0, Math.min(3000, Number(q.w || 0) || 0));
+  const isWeiboHost = /sinaimg\.cn$/i.test(u.hostname);
+  let fetchUrl = target;
+  if (isWeiboHost && wantWEarly > 0 && wantWEarly <= 1500) {
+    fetchUrl = target.replace(/\/(large|orj1080|original|bmiddle|woriginal|oslarge|mw690)\//, '/mw2000/');
+  }
+
   let upstream;
   try {
     const ref = refererFor(u.hostname);
     const headers = { 'User-Agent': UA, Accept: 'image/avif,image/webp,image/*,*/*;q=0.8' };
     if (ref) headers.Referer = ref;
-    upstream = await fetch(target, { headers, redirect: 'follow', signal: AbortSignal.timeout(20000) });
+    upstream = await fetch(fetchUrl, { headers, redirect: 'follow', signal: AbortSignal.timeout(20000) });
+    if (!upstream.ok && fetchUrl !== target) {
+      upstream = await fetch(target, { headers, redirect: 'follow', signal: AbortSignal.timeout(20000) });
+    }
   } catch (e) {
     return res.status(502).json({ ok: false, error: '取原图失败：' + ((e && e.message) || e) });
   }
@@ -734,7 +746,7 @@ export default async function handler(req, res) {
     return res.status(200).end(body);
   }
 
-  const wantW = Math.max(0, Math.min(3000, Number(q.w || 0) || 0));
+  const wantW = wantWEarly;
   const isWeibo = /(^|\.)sinaimg\.cn$/i.test(u.hostname) || /sinaimg|weibo/i.test(u.hostname);
   let out = null, stats = null;
   try {
