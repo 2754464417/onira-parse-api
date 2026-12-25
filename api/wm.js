@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-14';
+export const BUILD = 'wm-20261225-15';
 
 export const config = { api: { bodyParser: false } };
 
@@ -257,7 +257,7 @@ export function detectWatermark(px, W, H, opts) {
      各种「自动量宽度」的判据在碎石/针织/浅色路面这类强纹理背景上都不稳定，
      所以直接锁定「覆盖所有已知宽度的那条」：横向 30%~70%，纵向 92%~底。 */
   const FX0 = Math.floor(W * 0.30), FX1 = Math.floor(W * 0.70);
-  const FY0 = Math.floor(H * 0.920), FY1 = H - 1;
+  const FY0 = Math.floor(H * 0.925), FY1 = H - 1;
   if (o.force) {
     if (o.dbg) o.dbg.push({ forced: true, box: [FX0, FY0, FX1, FY1] });
     return [{ x0: FX0, y0: FY0, x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' }];
