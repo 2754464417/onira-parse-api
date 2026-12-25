@@ -275,14 +275,15 @@ export default async function handler(req, res) {
     return res.status(500).json({ ok: false, error: '修补失败：' + ((e && e.message) || e) });
   }
 
+  let scaledOnly = false;
   if (!out && wantW > 0) {
-    try { const sc = scaleJpeg(body, wantW); if (sc) out = sc; } catch (e) { /* 缩放失败就发原图 */ }
+    try { const sc = scaleJpeg(body, wantW); if (sc) { out = sc; scaledOnly = true; } } catch (e) { /* 缩放失败就发原图 */ }
   }
 
   res.setHeader('Content-Type', 'image/jpeg');
   /* 修补是确定性的：同一张图永远同一结果，放心让边缘和浏览器长时间缓存 */
   res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
-  res.setHeader('X-WM', out ? 'repaired' : 'clean');
+  res.setHeader('X-WM', !out ? 'clean' : (scaledOnly ? 'scaled' : 'repaired'));
   res.setHeader('X-WM-Marked', String((stats && stats.marked) || 0));
   res.setHeader('X-WM-Ms', String(Date.now() - started));
   if (!out) return res.status(200).end(body);
