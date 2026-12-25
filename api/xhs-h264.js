@@ -94,7 +94,7 @@ export default async function handler(req, res) {
     const rr = await run(FFMPEG, [
       '-hide_banner', '-loglevel', 'error', '-y',
       '-i', inFile,
-      '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-level', '4.0',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', '-filter_threads', '1', '-profile:v', 'high', '-level', '4.0',
       '-b:v', vK + 'k', '-maxrate', vK + 'k', '-bufsize', (vK * 2) + 'k',
       '-vf', "scale='if(gt(iw,ih),min(1280,iw),-2)':'if(gt(iw,ih),-2,min(1280,ih))'",
       '-c:a', 'aac', '-b:a', '96k', '-ac', '2',
@@ -104,7 +104,7 @@ export default async function handler(req, res) {
     steps.ffmpegMs = Date.now() - t0;
     steps.duration = Math.round(dur * 10) / 10;
     steps.vKbps = vK;
-    if (!rr.ok) return res.status(500).json({ ok: false, error: 'ffmpeg failed', timeout: !!rr.timeout, detail: String(rr.err || '').slice(0, 300), steps });
+    if (!rr.ok) return res.status(500).json({ ok: false, error: 'ffmpeg failed', timeout: !!rr.timeout, code: rr.code, detail: String(rr.err || '').slice(0, 400), steps });
 
     const out = await fs.readFile(outFile);
     steps.outBytes = out.length;
