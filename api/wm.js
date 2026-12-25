@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-23';
+export const BUILD = 'wm-20261225-26';
 
 export const config = { api: { bodyParser: false } };
 
@@ -273,10 +273,11 @@ export function detectWatermark(px, W, H, opts) {
        不用重心猜——白底截图会把重心拉回中间，水印就留在框外。改成中段、右段各查一次，有白字就各修各的。 */
     const BY0 = Math.floor(H * 0.885);
     let ml = 0, mnl = 0, mr = 0, mnr = 0;
-    let sl = 0, syy = 0, sr = 0, syy2 = 0;
+    let pkL = -1, pkR = -1, bcL = -1, bcR = -1;
     const wy = Math.max(1, Math.round(H * 0.0015));
     const xl0 = FX0, xl1 = Math.floor(W * 0.60);
     const xr0 = Math.floor(W * 0.62), xr1 = Math.floor(W * 0.998);
+    let cl = 0, cr = 0;
     for (let y = FY0; y < FY1; y += wy) {
       for (let x = 0; x < W; x += 4) {
         const i = (y * W + x) * 4;
@@ -284,24 +285,33 @@ export function detectWatermark(px, W, H, opts) {
         const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
         const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
         const white = mx > 196 && mx - mn < 40;
-        if (x >= xl0 && x < xl1) { mnl++; if (white) { ml++; sl += y; syy += y * y; } }
-        else if (x >= xr0 && x < xr1) { mnr++; if (white) { mr++; sr += y; syy2 += y * y; } }
+        if (x >= xl0 && x < xl1) { mnl++; if (white) { ml++; cl++; } }
+        else if (x >= xr0 && x < xr1) { mnr++; if (white) { mr++; cr++; } }
       }
+      if (cl > bcL) { bcL = cl; pkL = y; }
+      if (cr > bcR) { bcR = cr; pkR = y; }
+      cl = 0; cr = 0;
     }
     const wpl = mnl ? ml / mnl : 0, wpr = mnr ? mr / mnr : 0;
-    const sd = (n, s1, s2) => { if (n < 8) return 1e9; const m = s1 / n; return Math.sqrt(Math.max(0, s2 / n - m * m)) / H; };
-    const sdl = sd(ml, sl, syy), sdr = sd(mr, sr, syy2);
     /* 白像素还得「扎堆在一两条横排上」才算字。衣服织物、白墙、雪地虽然也白，但纵向摊得很开，
        y 标准差大，这时别动——否则整片底边会被翻出一层重复纹理。 */
+    /* 框顶别死压 0.885H：有的水印贴得很底（0.955 才起笔），照 0.885 擦会把上方正文（姓名、字幕）
+       一起镜像翻出来。改成从实测白字的第一行往上留 1% 高起框，只罩住字本身。 */
+    /* 用白像素最密的那一行当水印的中线，往上留 2% 高起框：水印字高约 2.5~3%H，
+       这样框只罩住字本身，不会连上方正文（姓名、字幕）一起镜像翻出来。 */
+    /* 白底/浅底（白墙、白纸、白衣服）里没有「白字更亮」这回事，峰值行会被背景带跑，
+       这种直接按微博一贯的贴底位置取 0.94H；只有深色背景上白字够亮时，才用峰值行往上留 2%。 */
+    const topOf = (t, wpv) => {
+      if (wpv > 0.15 || t < 0) return Math.floor(H * 0.94);
+      return Math.min(Math.floor(H * 0.955), Math.max(Math.floor(H * 0.85), t - Math.round(H * 0.02)));
+    };
     const boxes = [];
     if (wpl > 0.5 && wpr > 0.5) {
-      // 整片白底（聊天截图、白纸、白墙）：整条换掉完全看不出痕迹，顺手把右侧半截水印一起带走
-      boxes.push({ x0: FX0, y0: BY0, x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-wide' });
+      boxes.push({ x0: FX0, y0: topOf(pkL, wpl), x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-wide' });
     } else if (wpr > 0.008 && wpr > wpl * 1.5) {
-      // 右对齐贴边那种：只动右段，别去碰画面中间
-      boxes.push({ x0: Math.floor(W * 0.60), y0: BY0, x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-corner' });
+      boxes.push({ x0: Math.floor(W * 0.60), y0: topOf(pkR, wpr), x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-corner' });
     } else if (wpl > 0.004) {
-      boxes.push({ x0: FX0, y0: BY0, x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' });
+      boxes.push({ x0: FX0, y0: topOf(pkL, wpl), x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' });
     }
     if (o.dbg) o.dbg.push({ forced: true, wpl: +wpl.toFixed(4), wpr: +wpr.toFixed(4), boxes: boxes.map(b => b.mode).join('|') });
     return boxes;
