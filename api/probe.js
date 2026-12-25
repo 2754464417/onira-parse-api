@@ -30,7 +30,7 @@ export default async function handler(req, res) {
   const t0 = Date.now();
   try {
     const _ref = String(req.query.r || '');
-    const _hdr = { 'User-Agent': String(req.query.ua || UA), Accept: '*/*', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' };
+    const _hdr = { 'User-Agent': String(req.query.ua || UA), Accept: '*/*', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8', 'Accept-Encoding': 'gzip' };
     if (_ref) _hdr.Referer = _ref;
     const r = await fetch(u, {
       headers: _hdr,
