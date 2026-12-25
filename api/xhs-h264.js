@@ -129,7 +129,7 @@ export default async function handler(req, res) {
       res.statusCode = 200;
       res.setHeader('Content-Type', 'video/mp4');
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.setHeader('X-Xhs-H264', 'hd-stream 720p4m uf');
+      res.setHeader('X-Xhs-H264', 'xhs-hd-720p4m');
       const p = spawn(FFMPEG, [
         '-hide_banner', '-loglevel', 'error',
         '-i', inFile,
