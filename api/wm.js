@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-6';
+export const BUILD = 'wm-20261225-7';
 
 export const config = { api: { bodyParser: false } };
 
@@ -205,13 +205,35 @@ function scanBand(px, W, H, yTop, yBot, weight, dbg) {
       score *= weight;
       if (!best || score > best.score) {
         best = {
-          score, n: seg.length, cx,
+          score, n: seg.length, cx, segs,
           x0: xs0 * ds, x1: xs1 * ds,
           y0: yTop + ys0 * ds, y1: yTop + ys1 * ds,
           mode: bottom > 0.9 ? 'bottom' : 'top',
         };
       }
     }
+  }
+
+  /* 水印是一整串（微博 logo + @昵称），同一水平行的文字块必须合并，
+     否则右侧几个字会落在框外、修补后残留在画面上 */
+  if (best && best.segs) {
+    let mx0 = best.x0, mx1 = best.x1;
+    for (const sg of best.segs) {
+      let a = 1e9, b = -1, c = 1e9, d = -1;
+      for (const q of sg) {
+        if (q.x0 < a) a = q.x0;
+        if (q.x1 > b) b = q.x1;
+        if (q.y0 < c) c = q.y0;
+        if (q.y1 > d) d = q.y1;
+      }
+      const yy0 = yTop + c * ds, yy1 = yTop + d * ds;
+      const ov = Math.min(yy1, best.y1) - Math.max(yy0, best.y0);
+      if (ov <= 0) continue;
+      if (a * ds > mx1 + (best.y1 - best.y0) * 3.2) continue;   // 隔太远的块不算
+      if (a * ds < mx0) mx0 = a * ds;
+      if (b * ds > mx1) mx1 = b * ds;
+    }
+    best.x0 = mx0; best.x1 = mx1;
   }
   return best;
 }
@@ -230,6 +252,16 @@ export function detectWatermark(px, W, H, opts) {
   if (best) {
     const rowH = Math.max(8, best.y1 - best.y0);
     const leftLimit = Math.max(0, best.x0 - Math.round(rowH * 1.7));
+    /* 微博水印的形态很固定：底部、居中、一串字（宽 12%~64%），字高 0.8%~4.5%。
+       任何偏离这个形态的命中都当误检丢掉，宁可不处理也不破坏原图。 */
+    const bwW = (best.x1 - leftLimit) / W, bhH = (best.y1 - best.y0) / H;
+    const cxN = (best.x0 + best.x1) / 2 / W;
+    const botN = best.y1 / H;
+    if (bwW < 0.12 || bwW > 0.64 || bhH < 0.006 || bhH > 0.05 || botN < 0.93 ||
+        cxN < 0.26 || cxN > 0.74) {
+      if (o.dbg) o.dbg.push({ reject: 'shape', bwW: +bwW.toFixed(3), bhH: +bhH.toFixed(4), cxN: +cxN.toFixed(3), botN: +botN.toFixed(3) });
+      return [];
+    }
     return [{
       x0: Math.round(leftLimit), y0: Math.round(best.y0),
       x1: Math.round(best.x1), y1: Math.round(best.y1),
@@ -270,6 +302,7 @@ export function detectWatermark(px, W, H, opts) {
   }
   const area = (fy1 - fy0 + 1) * bw;
   if (cnt < area * 0.004 || cnt > area * 0.3) return [];
+  if ((maxY - minY) > H * 0.05 || (maxX - minX) < W * 0.08) return [];
   const padY = Math.round(H * 0.004), padX = Math.round(W * 0.004);
   return [{
     x0: Math.max(0, fx0 + minX - padX), y0: Math.max(0, minY - padY),
@@ -285,6 +318,37 @@ export function repairBox(px, W, H, box) {
   const y0 = Math.max(0, box.y0 - padY), y1 = Math.min(H - 1, box.y1 + padY);
   const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
   if (bw < 4 || bh < 4) return { marked: 0 };
+
+  /* 水印贴着图片底边时，下方根本没有参考像素，任何插值都只能靠左右拉 → 出条纹和残影。
+     这种情况直接用「框上沿之上」的内容做垂直镜像，画面延续最自然，也不会留笔画。 */
+  if (y1 >= H - Math.max(3, Math.round(H * 0.012))) {
+    const orig = new Uint8Array(bw * bh * 4);
+    for (let y = y0; y <= y1; y++) {
+      for (let x = 0; x < bw; x++) {
+        const di = (y * W + x0 + x) * 4, oi = ((y - y0) * bw + x) * 4;
+        orig[oi] = px[di]; orig[oi + 1] = px[di + 1]; orig[oi + 2] = px[di + 2]; orig[oi + 3] = px[di + 3];
+      }
+    }
+    for (let y = y0; y <= y1; y++) {
+      const sy = Math.max(0, 2 * y0 - 1 - y);
+      for (let x = 0; x < bw; x++) {
+        const di = (y * W + x0 + x) * 4, si = (sy * W + x0 + x) * 4;
+        px[di] = px[si]; px[di + 1] = px[si + 1]; px[di + 2] = px[si + 2]; px[di + 3] = px[si + 3];
+      }
+    }
+    /* 上沿 4px 羽化，接缝不硬 */
+    const fe = Math.min(5, bh);
+    for (let i = 0; i < fe; i++) {
+      const y = y0 + i, a = (i + 1) / (fe + 1);
+      for (let x = 0; x < bw; x++) {
+        const di = (y * W + x0 + x) * 4, oi = ((y - y0) * bw + x) * 4;
+        px[di] = Math.round(px[di] * a + orig[oi] * (1 - a));
+        px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
+        px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
+      }
+    }
+    return { marked: bw * bh, box: { x0, y0, x1, y1 } };
+  }
 
   const band = Math.max(8, Math.round(H * 0.025));
   const uy0 = Math.max(0, y0 - band), uy1 = Math.max(0, y0 - 2);
