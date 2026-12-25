@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261226-50';
+export const BUILD = 'wm-20261226-51';
 
 export const config = { api: { bodyParser: false } };
 
@@ -963,6 +963,13 @@ export async function repairImage(buf, maxW = 0, opts = {}) {
         }
       : b;
     const tight = mkBox(0.009, 0.006);
+    /* 修补前先把框内像素留个底 */
+    const bw0 = tight.x1 - tight.x0 + 1, bh0 = tight.y1 - tight.y0 + 1;
+    const orig0 = new Uint8Array(bw0 * bh0 * 4);
+    for (let y = 0; y < bh0; y++) {
+      const src = ((tight.y0 + y) * W + tight.x0) * 4;
+      orig0.set(px.subarray(src, src + bw0 * 4), y * bw0 * 4);
+    }
     let r = repairBox(px, W, H, tight);
     if (b.mode === 'corner-band' || b.mode === 'center-band') {
       const ring = 10;
@@ -985,6 +992,36 @@ export async function repairImage(buf, maxW = 0, opts = {}) {
     }
     if (opts.dbg) opts.dbg.push({ mode: r.mode || 'band', marked: r.marked || 0 });
     marked += r.marked || 0;
+    /* 「复制重影」闸：镜像会把上方的图案（图标、衣角、猫狗）复制一条贴到底部，
+       成图上一眼就能看出来。这里比较「修补后框内的边缘强度」和「框上方同样大小的一条」，
+       明显更「花」就认定是复制出来的新内容，直接还原成原像素，宁可不修也不留重影。 */
+    if (r.marked) {
+      const grad = (y0, x0, bw, bh) => {
+        let g = 0, n = 0;
+        for (let y = y0; y < y0 + bh - 1; y++) {
+          for (let x = x0; x < x0 + bw - 1; x++) {
+            const i = (y * W + x) * 4;
+            const l0 = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+            const i1 = (y * W + x + 1) * 4, i2 = ((y + 1) * W + x) * 4;
+            const l1 = 0.299 * px[i1] + 0.587 * px[i1 + 1] + 0.114 * px[i1 + 2];
+            const l2 = 0.299 * px[i2] + 0.587 * px[i2 + 1] + 0.114 * px[i2 + 2];
+            g += Math.abs(l1 - l0) + Math.abs(l2 - l0); n++;
+          }
+        }
+        return n ? g / n : 0;
+      };
+      const gIn = grad(tight.y0, tight.x0, bw0, bh0);
+      const upY = tight.y0 - bh0 - 3 >= 0 ? tight.y0 - bh0 - 3 : (tight.y0 + bh0 + 3 < H - bh0 ? tight.y0 + bh0 + 3 : -1);
+      const gUp = upY >= 0 ? grad(upY, tight.x0, bw0, bh0) : gIn;
+      if (gIn > Math.max(6, gUp * 2.2) && gIn - gUp > 4) {
+        for (let y = 0; y < bh0; y++) {
+          const dst = ((tight.y0 + y) * W + tight.x0) * 4;
+          px.set(orig0.subarray(y * bw0 * 4, (y + 1) * bw0 * 4), dst);
+        }
+        if (opts.dbg) opts.dbg.push({ mode: 'skip-dup', gIn: +gIn.toFixed(1), gUp: +gUp.toFixed(1) });
+        continue;
+      }
+    }
     if (r.marked) done.push({ box: r.box, mode: b.mode });
   }
 
