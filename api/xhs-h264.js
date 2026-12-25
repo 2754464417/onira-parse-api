@@ -53,6 +53,37 @@ export default async function handler(req, res) {
     });
   }
 
+  /* 拉源速度自测：同一个文件换不同 CDN 域名，看 Vercel 出口从哪个域名拿最快。
+     4K 原片动辄 50MB+，这一步决定「能不能整段转」，比拍脑袋猜靠谱。 */
+  if (req.query.bench) {
+    const bsrc = String(req.query.bench || '');
+    if (!CDN.test(bsrc)) return res.status(403).json({ ok: false, error: 'only xhs cdn' });
+    const cap = Math.min(16 * 1024 * 1024, Number(req.query.cap || 8 * 1024 * 1024));
+    const t = Date.now();
+    try {
+      const r = await fetch(bsrc, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+          Referer: 'https://www.xiaohongshu.com/'
+        },
+        signal: AbortSignal.timeout(25000)
+      });
+      if (!r.ok) return res.status(200).json({ ok: false, status: r.status });
+      let n = 0;
+      const reader = r.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        n += value.length;
+        if (n >= cap) { try { await reader.cancel(); } catch (e) {} break; }
+      }
+      const ms = Date.now() - t;
+      return res.status(200).json({ ok: true, bytes: n, ms, mbps: Math.round((n / 1048576) / (ms / 1000) * 10) / 10, total: r.headers.get('content-length') || '' });
+    } catch (e) {
+      return res.status(200).json({ ok: false, error: String((e && e.message) || e), ms: Date.now() - t });
+    }
+  }
+
   const diag = String(req.query.diag || '');
   const src = String(req.query.src || '');
   if (!CDN.test(src)) return res.status(403).json({ ok: false, error: 'only xhs cdn' });
