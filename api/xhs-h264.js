@@ -129,12 +129,12 @@ export default async function handler(req, res) {
       res.statusCode = 200;
       res.setHeader('Content-Type', 'video/mp4');
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.setHeader('X-Xhs-H264', 'hd-stream 1080p crf21');
+      res.setHeader('X-Xhs-H264', 'hd-stream 1080p uf22');
       const p = spawn(FFMPEG, [
         '-hide_banner', '-loglevel', 'error',
         '-i', inFile,
-        '-c:v', 'libx264', '-preset', 'veryfast', '-threads', '4', '-profile:v', 'high', '-level', '4.1',
-        '-crf', '21', '-maxrate', '6M', '-bufsize', '12M',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-threads', '4', '-profile:v', 'high', '-level', '4.1',
+        '-crf', '22', '-maxrate', '8M', '-bufsize', '16M',
         '-vf', "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))'",
         '-c:a', 'aac', '-b:a', '128k', '-ac', '2',
         '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
