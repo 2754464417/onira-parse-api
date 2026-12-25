@@ -1,5 +1,5 @@
 import { parseAny } from '../lib/parsers.js';
-import { biliAuth } from '../lib/bili.js';
+import { biliAuth, biliPlayTest } from '../lib/bili.js';
 
 /* 统一输出口径：不管哪个平台、走哪条通道，字段一样齐 ——
    platform/platformName/type/duration/qualities(至少一档)/images 全部有值，前端只需一套渲染 */
@@ -30,6 +30,15 @@ export default async function handler(req, res) {
   if (String(q.biliProbe || b.biliProbe || '') === '1') {
     const ck = String(req.headers['x-onira-bili'] || q.biliCookie || b.biliCookie || '');
     return res.status(200).json(await biliAuth(ck));
+  }
+
+  /* 诊断：验证本机出口能不能走通 B站 官方签名链路（不带用户 Cookie） */
+  if (String(q.biliTest || '') !== '') {
+    try {
+      return res.status(200).json(await biliPlayTest(q.biliTest || 'BV1GJ411x7h7'));
+    } catch (e) {
+      return res.status(200).json({ ok: false, error: String((e && e.message) || e) });
+    }
   }
 
   const raw = q.url || q.text || b.url || b.text || '';
