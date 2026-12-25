@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261226-49';
+export const BUILD = 'wm-20261226-50';
 
 export const config = { api: { bodyParser: false } };
 
@@ -949,17 +949,41 @@ export async function repairImage(buf, maxW = 0, opts = {}) {
   for (const b of boxes) {
     /* 角标框要按「字+光晕」再放宽一圈，再交给镜像修补：
        实测水印笔画外侧还有 6~10px 半透明白边，只按笔画框会留一圈白影子。 */
-    const bb = (b.mode === 'corner-band' || b.mode === 'center-band')
+    /* 框收紧到「水印本体 + 一圈光晕」：老版本统一放宽 2.2%W / 1.4%H，改写面积白多三成，
+       临近物体（鞋、衣角）容易被镜像复制。先按 0.9%W / 0.6%H 收紧，擦完再验框外 10px 有没有残留，
+       有残留就自动按老尺寸重做一遍——面积最小化和「绝不留影」两头都要。 */
+    const mkBox = (pxR, pyR) => (b.mode === 'corner-band' || b.mode === 'center-band')
       ? {
           ...b,
           noFeatherRight: b.mode === 'corner-band',
-          x0: Math.max(0, b.x0 - Math.round(W * 0.022)),
-          x1: Math.min(W - 1, b.x1 + Math.round(W * 0.022)),
-          y0: Math.max(0, b.y0 - Math.round(H * 0.014)),
-          y1: Math.min(H - 1, b.y1 + Math.round(H * 0.014)),
+          x0: Math.max(0, b.x0 - Math.round(W * pxR)),
+          x1: Math.min(W - 1, b.x1 + Math.round(W * pxR)),
+          y0: Math.max(0, b.y0 - Math.round(H * pyR)),
+          y1: Math.min(H - 1, b.y1 + Math.round(H * pyR)),
         }
       : b;
-    const r = repairBox(px, W, H, bb);
+    const tight = mkBox(0.009, 0.006);
+    let r = repairBox(px, W, H, tight);
+    if (b.mode === 'corner-band' || b.mode === 'center-band') {
+      const ring = 10;
+      let risky = 0;
+      const ry0 = Math.max(0, tight.y0 - ring), ry1 = Math.min(H - 1, tight.y1 + ring);
+      const rx0 = Math.max(0, tight.x0 - ring), rx1 = Math.min(W - 1, tight.x1 + ring);
+      for (let y = ry0; y <= ry1; y++) {
+        const inY = y >= tight.y0 && y <= tight.y1;
+        for (let x = rx0; x <= rx1; x++) {
+          if (inY && x >= tight.x0 && x <= tight.x1) continue;
+          const i = (y * W + x) * 4;
+          const l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+          const i2 = (y * W + Math.max(0, x - 14)) * 4;
+          const i3 = (y * W + Math.min(W - 1, x + 14)) * 4;
+          const ref = Math.min(0.299 * px[i2] + 0.587 * px[i2 + 1] + 0.114 * px[i2 + 2], 0.299 * px[i3] + 0.587 * px[i3 + 1] + 0.114 * px[i3 + 2]);
+          if (l > 205 && l - ref > 34) risky++;
+        }
+      }
+      if (risky > 60) r = repairBox(px, W, H, mkBox(0.022, 0.014));
+    }
+    if (opts.dbg) opts.dbg.push({ mode: r.mode || 'band', marked: r.marked || 0 });
     marked += r.marked || 0;
     if (r.marked) done.push({ box: r.box, mode: b.mode });
   }
