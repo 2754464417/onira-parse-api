@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-20';
+export const BUILD = 'wm-20261225-23';
 
 export const config = { api: { bodyParser: false } };
 
@@ -268,36 +268,43 @@ export function detectWatermark(px, W, H, opts) {
        替换只会把好画面翻出一片重复。这类图直接不碰。 */
     if (H / W > 1.9) return [];
 
-    let wp = 0, wn = 0, sx = 0;
+    /* 水印只有两种摆法：多图图集是底部居中（约 0.30~0.70）；单图/长文/视频封面是右对齐贴右边距
+       （右端≈1.0，长度随昵称变：@魔光老徐 0.76~1.0、@一杯茶颜坐一天 0.66~1.0）。
+       不用重心猜——白底截图会把重心拉回中间，水印就留在框外。改成中段、右段各查一次，有白字就各修各的。 */
+    const BY0 = Math.floor(H * 0.885);
+    let ml = 0, mnl = 0, mr = 0, mnr = 0;
+    let sl = 0, syy = 0, sr = 0, syy2 = 0;
     const wy = Math.max(1, Math.round(H * 0.0015));
+    const xl0 = FX0, xl1 = Math.floor(W * 0.60);
+    const xr0 = Math.floor(W * 0.62), xr1 = Math.floor(W * 0.998);
     for (let y = FY0; y < FY1; y += wy) {
       for (let x = 0; x < W; x += 4) {
         const i = (y * W + x) * 4;
         const r = px[i], g = px[i + 1], b = px[i + 2];
         const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
         const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
-        wn++;
-        if (mx > 196 && mx - mn < 40) { wp++; sx += x; }
+        const white = mx > 196 && mx - mn < 40;
+        if (x >= xl0 && x < xl1) { mnl++; if (white) { ml++; sl += y; syy += y * y; } }
+        else if (x >= xr0 && x < xr1) { mnr++; if (white) { mr++; sr += y; syy2 += y * y; } }
       }
     }
-    const wpRatio = wn ? wp / wn : 0;
-    const cxw = wp ? sx / wp / W : 0.5;
-    if (o.dbg) o.dbg.push({ forced: true, wp: +wpRatio.toFixed(4), cx: +cxw.toFixed(3), ratio: +(H / W).toFixed(2) });
-    if (wpRatio < 0.003) return [];
-
-    const BY0 = Math.floor(H * 0.885);
-
-    /* 微博水印有两个常见位置：图集照在底部正中；转载的海报/长图在右下角。
-       按白像素的横向重心分开处理——右下角那种如果套居中框，会把画面中间的
-       主体（图表、logo、人脸）一起翻掉，而真正的角标水印反而漏在框外。 */
-    /* 微博实测两种摆法：多图九宫格是底部居中，单图/长文/视频封面是「右端贴着右边距」右对齐，
-       长度随昵称长短变（@魔光老徐 约 0.76~1.0，@一杯茶颜坐一天 约 0.66~1.0）。
-       按重心分两路：偏右就一路开到右边距，别留半截；居中才用定宽居中框。 */
-    if (cxw > 0.60) {
-      const rx0 = Math.floor(W * 0.55), ry0 = BY0;
-      return [{ x0: rx0, y0: ry0, x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-corner' }];
+    const wpl = mnl ? ml / mnl : 0, wpr = mnr ? mr / mnr : 0;
+    const sd = (n, s1, s2) => { if (n < 8) return 1e9; const m = s1 / n; return Math.sqrt(Math.max(0, s2 / n - m * m)) / H; };
+    const sdl = sd(ml, sl, syy), sdr = sd(mr, sr, syy2);
+    /* 白像素还得「扎堆在一两条横排上」才算字。衣服织物、白墙、雪地虽然也白，但纵向摊得很开，
+       y 标准差大，这时别动——否则整片底边会被翻出一层重复纹理。 */
+    const boxes = [];
+    if (wpl > 0.5 && wpr > 0.5) {
+      // 整片白底（聊天截图、白纸、白墙）：整条换掉完全看不出痕迹，顺手把右侧半截水印一起带走
+      boxes.push({ x0: FX0, y0: BY0, x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-wide' });
+    } else if (wpr > 0.008 && wpr > wpl * 1.5) {
+      // 右对齐贴边那种：只动右段，别去碰画面中间
+      boxes.push({ x0: Math.floor(W * 0.60), y0: BY0, x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-corner' });
+    } else if (wpl > 0.004) {
+      boxes.push({ x0: FX0, y0: BY0, x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' });
     }
-    return [{ x0: FX0, y0: BY0, x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' }];
+    if (o.dbg) o.dbg.push({ forced: true, wpl: +wpl.toFixed(4), wpr: +wpr.toFixed(4), boxes: boxes.map(b => b.mode).join('|') });
+    return boxes;
   }
 
   const ds = Math.max(1, Math.ceil(Math.sqrt((bw * bh) / 1.2e6)));
