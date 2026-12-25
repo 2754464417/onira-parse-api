@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-18';
+export const BUILD = 'wm-20261225-19';
 
 export const config = { api: { bodyParser: false } };
 
@@ -263,6 +263,11 @@ export function detectWatermark(px, W, H, opts) {
        水印是白色字，所以先看这条带里到底有没有「近白像素」：
        红毯、黑幕布、纯色场景几乎没有 → 直接放过，别把好图翻出一片倒影。
        有白字（或大面积白背景）才换——白背景换掉也无痕迹。 */
+    /* 超长竖图（高/宽 > 1.9，常见于多图拼接长条、插画连载）：微博不按普通图集贴那条底部水印，
+       而且这类画面底部常有成片白色（浪花、雪、浅色墙面），任何「有没有白字」的统计都会被带偏，
+       替换只会把好画面翻出一片重复。这类图直接不碰。 */
+    if (H / W > 1.9) return [];
+
     let wp = 0, wn = 0, sx = 0;
     const wy = Math.max(1, Math.round(H * 0.0015));
     for (let y = FY0; y < FY1; y += wy) {
@@ -277,7 +282,7 @@ export function detectWatermark(px, W, H, opts) {
     }
     const wpRatio = wn ? wp / wn : 0;
     const cxw = wp ? sx / wp / W : 0.5;
-    if (o.dbg) o.dbg.push({ forced: true, wp: +wpRatio.toFixed(4), cx: +cxw.toFixed(3) });
+    if (o.dbg) o.dbg.push({ forced: true, wp: +wpRatio.toFixed(4), cx: +cxw.toFixed(3), ratio: +(H / W).toFixed(2) });
     if (wpRatio < 0.003) return [];
 
     const BY0 = Math.floor(H * 0.885);
