@@ -1,0 +1,13 @@
+{
+  "functions": {
+    "api/*.js": { "maxDuration": 60 }
+  },
+  "rewrites": [
+    { "source": "/", "destination": "/api/index" },
+    { "source": "/v1", "destination": "/api/index" },
+    { "source": "/v1/docs", "destination": "/api/index" },
+    { "source": "/api", "destination": "/api/index" },
+    { "source": "/v1/parse", "destination": "/api/parse" },
+    { "source": "/v1/healthz", "destination": "/api/healthz" }
+  ]
+}
