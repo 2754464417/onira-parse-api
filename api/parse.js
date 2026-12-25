@@ -10,7 +10,7 @@ function normalizeResult(d) {
   out.platform = out.platform || 'other';
   out.platformName = out.platformName || NAMES[out.platform] || '';
   out.images = Array.isArray(out.images) ? out.images : [];
-  out.type = out.type || (out.videoUrl ? '视频' : (out.images.length ? '图集' : '—'));
+  out.type = (!out.videoUrl && out.images.length) ? '图集' : (out.videoUrl ? '视频' : (out.type || '—'));
   out.duration = out.duration || '—';
   let qs = Array.isArray(out.qualities) ? out.qualities.filter((q) => q && q.url) : [];
   if (out.videoUrl && !qs.length) qs = [{ label: '原画', url: out.videoUrl, size: out.size || '' }];
