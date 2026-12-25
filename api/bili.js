@@ -118,6 +118,8 @@ function pickPlay(j) {
 }
 
 export default async function handler(req, res) {
+  let stage = 'init';
+  try {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-onira-bili, Cookie');
   res.setHeader('Cache-Control', 'no-store');
@@ -127,10 +129,12 @@ export default async function handler(req, res) {
   const userCookie = cleanCookie(req.query.cookie || '');
   const probeOnly = String(req.query.probe || '') === '1';
 
+  stage = 'anon';
   const anon = await anonCookie();
   const ck = userCookie ? (anon ? anon + '; ' + userCookie : userCookie) : anon;
 
   /* 1) nav：一次请求同时拿到「是否登录」「昵称」「可用最高画质」「wbi 密钥」 */
+  stage = 'nav';
   let nav = null, navErr = '';
   try {
     const r = await fetch('https://api.bilibili.com/x/web-interface/nav', {
@@ -164,13 +168,16 @@ export default async function handler(req, res) {
   if (probeOnly) return res.status(200).json(Object.assign(auth, { ms: Date.now() - t0 }));
 
   /* 2) 解析 */
+  stage = 'ids';
   const ids = pickIds(req.query.url || req.query.id || '');
   if (!ids.bvid && !ids.aid) return res.status(400).json({ ok: false, error: 'need bvid/aid', auth });
 
+  stage = 'wbi';
   const mixin = await wbiKey(nd);
   if (!mixin) return res.status(502).json({ ok: false, error: 'wbi-key-missing', auth });
 
   const idParams = ids.bvid ? { bvid: ids.bvid } : { aid: ids.aid };
+  stage = 'view';
   let view = null;
   try {
     const r = await fetch('https://api.bilibili.com/x/web-interface/wbi/view?' + signed(idParams, mixin), {
@@ -187,6 +194,7 @@ export default async function handler(req, res) {
   const cid = (pages[0] && pages[0].cid) || vd.cid || 0;
 
   /* 3) playurl：从最高档往下试，登录后第一档通常就中 */
+  stage = 'playurl';
   const order = isLogin ? QN_DESCEND : [64, 32, 16];
   let best = { video: '', audio: '', qn: 0, accept: [], desc: [] };
   let lastMsg = '';
@@ -229,4 +237,10 @@ export default async function handler(req, res) {
     auth,
     ms: Date.now() - t0
   });
+  } catch (e) {
+    /* 任何意外都回 200 + 明确的阶段信息，避免 Vercel 直接给个 502 空壳 */
+    try {
+      return res.status(200).json({ ok: false, stage, error: String((e && e.message) || e).slice(0, 300) });
+    } catch (e2) { return res.end('fatal'); }
+  }
 }
