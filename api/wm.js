@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-19';
+export const BUILD = 'wm-20261225-20';
 
 export const config = { api: { bodyParser: false } };
 
@@ -290,8 +290,11 @@ export function detectWatermark(px, W, H, opts) {
     /* 微博水印有两个常见位置：图集照在底部正中；转载的海报/长图在右下角。
        按白像素的横向重心分开处理——右下角那种如果套居中框，会把画面中间的
        主体（图表、logo、人脸）一起翻掉，而真正的角标水印反而漏在框外。 */
-    if (cxw > 0.70) {
-      const rx0 = Math.floor(W * 0.82), ry0 = BY0;
+    /* 微博实测两种摆法：多图九宫格是底部居中，单图/长文/视频封面是「右端贴着右边距」右对齐，
+       长度随昵称长短变（@魔光老徐 约 0.76~1.0，@一杯茶颜坐一天 约 0.66~1.0）。
+       按重心分两路：偏右就一路开到右边距，别留半截；居中才用定宽居中框。 */
+    if (cxw > 0.60) {
+      const rx0 = Math.floor(W * 0.55), ry0 = BY0;
       return [{ x0: rx0, y0: ry0, x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-corner' }];
     }
     return [{ x0: FX0, y0: BY0, x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' }];
