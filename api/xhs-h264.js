@@ -85,7 +85,7 @@ export default async function handler(req, res) {
       '-hide_banner', '-loglevel', 'error', '-y',
       '-i', inFile,
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-profile:v', 'high', '-level', '4.0',
-      '-vf', 'scale=-2:720',
+      '-vf', "scale='if(gt(iw,ih),min(1280,iw),-2)':'if(gt(iw,ih),-2,min(1280,ih))'",
       '-c:a', 'aac', '-b:a', '96k', '-ac', '2',
       '-movflags', '+faststart',
       outFile
