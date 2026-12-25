@@ -72,12 +72,12 @@ export default async function handler(req, res) {
         'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
         Referer: 'https://www.xiaohongshu.com/'
       },
-      signal: AbortSignal.timeout(20000)
+      signal: AbortSignal.timeout(40000)
     });
     steps.fetchMs = Date.now() - tF;
     if (!r.ok) return res.status(502).json({ ok: false, error: 'src fetch ' + r.status });
     const buf = Buffer.from(await r.arrayBuffer());
-    if (buf.length > 40 * 1024 * 1024) return res.status(413).json({ ok: false, error: 'source too large', size: buf.length });
+    if (buf.length > 72 * 1024 * 1024) return res.status(413).json({ ok: false, error: 'source too large', size: buf.length });
     await fs.writeFile(inFile, buf);
 
     /* 先问时长：Vercel 函数响应体硬上限 4.5MB，所以码率必须按「时长」反推，
@@ -100,7 +100,7 @@ export default async function handler(req, res) {
       '-c:a', 'aac', '-b:a', '96k', '-ac', '2',
       '-movflags', '+faststart',
       outFile
-    ], 42000);
+    ], 50000);
     steps.ffmpegMs = Date.now() - t0;
     steps.duration = Math.round(dur * 10) / 10;
     steps.vKbps = vK;
