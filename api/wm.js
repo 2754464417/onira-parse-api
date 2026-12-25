@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261226-48';
+export const BUILD = 'wm-20261226-49';
 
 export const config = { api: { bodyParser: false } };
 
@@ -519,37 +519,75 @@ export function repairBox(px, W, H, box) {
     /* 框顶正上方如果压着一条白笔画（视频帧里的字幕最常见），垂直镜像会把这笔画往下拖成
        一道长白杠，比水印还显眼；这种情况改成「向左镜像」——同一行往左取像素，横向纹理延续自然，
        笔画也不会被拉长。判定很简单：框顶上 4 行里白像素是否成规模。 */
+    /* 每列底色（框上方 2..9 行的中位数），用于判「白笔画」和「水印列」 */
+    const colBg = new Float32Array(bw);
+    for (let x = 0; x < bw; x++) {
+      const vs = [];
+      for (let k = 2; k <= 9; k++) {
+        const ya = y0 - k; if (ya < 0) continue;
+        const i2 = (ya * W + x0 + x) * 4;
+        vs.push(0.299 * px[i2] + 0.587 * px[i2 + 1] + 0.114 * px[i2 + 2]);
+      }
+      if (!vs.length) { for (let y = y0; y <= y1; y++) { const i2 = (y * W + x0 + x) * 4; vs.push(0.299 * px[i2] + 0.587 * px[i2 + 1] + 0.114 * px[i2 + 2]); } }
+      vs.sort((a, b) => a - b);
+      colBg[x] = vs[vs.length >> 1];
+    }
     let whiteAbove = 0, totAbove = 0;
     for (let y = Math.max(0, y0 - 4); y < y0; y++) {
       for (let x = 0; x < bw; x++) {
         const i = (y * W + x0 + x) * 4;
         const l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
         totAbove++;
-        if (l > 190) whiteAbove++;
+        if (l > 195 && l > colBg[x] + 45) whiteAbove++;
       }
     }
-    const hFill = x0 >= bw + 2 && totAbove > 0 && whiteAbove / totAbove > 0.05;
-    if (hFill) {
+    /* 「只动水印那一块」：先按列找出真正有水印笔画的列（白字比该列底色亮），
+       只在那些列上做镜像修补，窗口左右两侧的真实画面（比如压进来的鞋、衣角）一像素都不碰。 */
+    const isWmCol = new Uint8Array(bw);
+    let wmCols = 0;
+    for (let x = 0; x < bw; x++) {
+      let hit = 0;
       for (let y = y0; y <= y1; y++) {
-        const base = y * W;
+        const i = (y * W + x0 + x) * 4;
+        const l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+        const mx = Math.max(px[i], px[i + 1], px[i + 2]), mn = Math.min(px[i], px[i + 1], px[i + 2]);
+        if (l > colBg[x] + 22 || (l > 198 && mx - mn < 55)) hit++;
+        if (hit > 1) break;
+      }
+      if (hit > 1) { isWmCol[x] = 1; wmCols++; }
+    }
+    /* 左右各扩 2 列带走抗锯齿边 */
+    const colUse = new Uint8Array(bw);
+    for (let x = 0; x < bw; x++) {
+      if (!isWmCol[x]) continue;
+      for (let d = -2; d <= 2; d++) { const xx = x + d; if (xx >= 0 && xx < bw) colUse[xx] = 1; }
+    }
+    let colN = 0;
+    for (let x = 0; x < bw; x++) if (colUse[x]) colN++;
+    /* 认不出成规模的列（白字压纯白底等）就退回整框，绝不留下水印 */
+    const minCols = Math.round(bw * 0.25);
+    const useCols = colN >= Math.min(minCols, Math.round(bw * 0.5)) && colN < bw;
+    /* 框顶整行压着笔画（字幕/标题）时，向上镜像必把笔画带下来；改从框下方翻转取源 */
+    const vBelow = totAbove > 0 && whiteAbove / totAbove > 0.05;
+    if (vBelow) {
+      for (let y = y0; y <= y1; y++) {
+        const sy = Math.min(H - 1, 2 * y1 + 1 - y);
         for (let x = 0; x < bw; x++) {
-          const sx = Math.max(0, x0 - 1 - x);
-          const di = (base + x0 + x) * 4, si = (base + sx) * 4;
+          if (useCols && !colUse[x]) continue;
+          const di = (y * W + x0 + x) * 4, si = (sy * W + x0 + x) * 4;
           px[di] = px[si]; px[di + 1] = px[si + 1]; px[di + 2] = px[si + 2]; px[di + 3] = px[si + 3];
         }
-      }
-      /* 只羽化贴源那一侧（左），右侧顶到图片边缘不动，顶部不混（混了会把笔画带回来） */
-      const feX2 = Math.max(4, Math.min(Math.round(bw * 0.10), Math.round(bw * 0.5)));
-      for (let x = 0; x < feX2; x++) {
-        const a = (x + 1) / (feX2 + 1);
-        for (let y = 0; y < bh; y++) {
-          const di = ((y0 + y) * W + x0 + x) * 4, oi = (y * bw + x) * 4;
+      }      const fe2 = Math.min(Math.max(5, Math.round(bh * 0.10)), bh);
+      for (let i2 = 0; i2 < fe2; i2++) {
+        const y = y0 + i2, a = (i2 + 1) / (fe2 + 1);
+        for (let x = 0; x < bw; x++) {
+          if (useCols && !colUse[x]) continue;
+          const di = (y * W + x0 + x) * 4, oi = ((y - y0) * bw + x) * 4;
           px[di] = Math.round(px[di] * a + orig[oi] * (1 - a));
           px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
           px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
         }
       }
-      killWhiteGhost(px, W, H, x0, y0, x1, y1);
       return { marked: bw * bh, box: { x0, y0, x1, y1 } };
     }
     /* 镜像源往上挪一档，躲开笔画：框顶正上方常压着字幕/标题的笔画，
@@ -588,39 +626,59 @@ export function repairBox(px, W, H, box) {
     for (let y = y0; y <= y1; y++) {
       const sy = Math.max(0, 2 * y0m - 1 - y);
       for (let x = 0; x < bw; x++) {
+        if (useCols && !colUse[x]) continue;
         const di = (y * W + x0 + x) * 4, si = (sy * W + x0 + x) * 4;
         px[di] = px[si]; px[di + 1] = px[si + 1]; px[di + 2] = px[si + 2]; px[di + 3] = px[si + 3];
       }
     }
     /* 上沿羽化（接缝不硬） */
     const fe = Math.min(Math.max(5, Math.round(bh * 0.10)), bh);
-    for (let i = 0; i < fe; i++) {
-      const y = y0 + i, a = (i + 1) / (fe + 1);
+    for (let i2 = 0; i2 < fe; i2++) {
+      const y = y0 + i2, a = (i2 + 1) / (fe + 1);
       for (let x = 0; x < bw; x++) {
+        if (useCols && !colUse[x]) continue;
         const di = (y * W + x0 + x) * 4, oi = ((y - y0) * bw + x) * 4;
         px[di] = Math.round(px[di] * a + orig[oi] * (1 - a));
         px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
         px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
       }
     }
-    /* 左右边缘羽化：框的左右两侧本来就是干净画面，混回去把竖直接缝化掉 */
-    const feX = Math.max(4, Math.min(Math.round(bw * 0.10), Math.round(bw * 0.5)));
-    for (let x = 0; x < feX; x++) {
-      const a = (x + 1) / (feX + 1);
-      for (let y = fe - 0; y < bh; y++) {
-        const di = ((y0 + y) * W + x0 + x) * 4, oi = (y * bw + x) * 4;
-        px[di] = Math.round(px[di] * a + orig[oi] * (1 - a));
-        px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
-        px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
+    if (useCols) {
+      /* 只在水印窗口的左右边界各 2 列做过渡，中间整段保持镜像内容，两侧真实画面不动 */
+      for (let x = 0; x < bw; x++) {
+        if (!colUse[x]) continue;
+        let dl = 0, dr = 0;
+        while (dl < 3 && x - dl - 1 >= 0 && colUse[x - dl - 1]) dl++;
+        while (dr < 3 && x + dr + 1 < bw && colUse[x + dr + 1]) dr++;
+        const d = Math.min(dl, dr);
+        if (d >= 2) continue;
+        const a = (d + 1) / 3;
+        for (let y = fe; y < bh; y++) {
+          const di = ((y0 + y) * W + x0 + x) * 4, oi = (y * bw + x) * 4;
+          px[di] = Math.round(px[di] * a + orig[oi] * (1 - a));
+          px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
+          px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
+        }
       }
-      const xr = bw - 1 - x;
-      /* 角标水印一路顶到右边缘：右边这条羽化会把原图的白字混回来（实测留一条白杠），跳过它 */
-      if (box.noFeatherRight) continue;
-      for (let y = fe - 0; y < bh; y++) {
-        const di = ((y0 + y) * W + x0 + xr) * 4, oi = (y * bw + xr) * 4;
-        px[di] = Math.round(px[di] * a + orig[oi] * (1 - a));
-        px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
-        px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
+    } else {
+      /* 认不出窗口时退回整框：左右各羽化 10%，右侧顶到图边的不羽化 */
+      const feX = Math.max(4, Math.min(Math.round(bw * 0.10), Math.round(bw * 0.5)));
+      for (let x = 0; x < feX; x++) {
+        const a = (x + 1) / (feX + 1);
+        for (let y = 0; y < bh; y++) {
+          const di = ((y0 + y) * W + x0 + x) * 4, oi = (y * bw + x) * 4;
+          px[di] = Math.round(px[di] * a + orig[oi] * (1 - a));
+          px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
+          px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
+        }
+        if (box.noFeatherRight) continue;
+        const xr = bw - 1 - x;
+        for (let y = 0; y < bh; y++) {
+          const di = ((y0 + y) * W + x0 + xr) * 4, oi = (y * bw + xr) * 4;
+          px[di] = Math.round(px[di] * a + orig[oi] * (1 - a));
+          px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
+          px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
+        }
       }
     }
     /* 不再做「按列中值压白」的收尾：那一手会把镜进来的颗粒/纹理整片压成一块平色
