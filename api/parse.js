@@ -18,6 +18,11 @@ export default async function handler(req, res) {
     });
     return res.status(200).json({ ok: true, data, meta: { ms: Date.now() - t0, exit: 'self' } });
   } catch (e) {
-    return res.status(502).json({ ok: false, error: String((e && e.message) || e), code: (e && e.code) || '', meta: { ms: Date.now() - t0 } });
+    const msg = String((e && e.message) || e);
+    /* 内容类失败（链接本身取不到媒体）用 422，别把“这条链接没料”报成网关故障，
+       否则边缘侧会误判成上游挂了而覆盖成本地文案。 */
+    const netish = /timeout|timed out|fetch failed|ENOTFOUND|ECONNRESET|socket|network/i.test(msg);
+    const code = netish ? 502 : 422;
+    return res.status(code).json({ ok: false, error: msg, code: (e && e.code) || '', meta: { ms: Date.now() - t0 } });
   }
 }
