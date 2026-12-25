@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-28';
+export const BUILD = 'wm-20261225-18';
 
 export const config = { api: { bodyParser: false } };
 
@@ -263,60 +263,33 @@ export function detectWatermark(px, W, H, opts) {
        水印是白色字，所以先看这条带里到底有没有「近白像素」：
        红毯、黑幕布、纯色场景几乎没有 → 直接放过，别把好图翻出一片倒影。
        有白字（或大面积白背景）才换——白背景换掉也无痕迹。 */
-    /* 超长竖图（高/宽 > 1.9，常见于多图拼接长条、插画连载）：微博不按普通图集贴那条底部水印，
-       而且这类画面底部常有成片白色（浪花、雪、浅色墙面），任何「有没有白字」的统计都会被带偏，
-       替换只会把好画面翻出一片重复。这类图直接不碰。 */
-    if (H / W > 1.9) return [];
-
-    /* 水印只有两种摆法：多图图集是底部居中（约 0.30~0.70）；单图/长文/视频封面是右对齐贴右边距
-       （右端≈1.0，长度随昵称变：@魔光老徐 0.76~1.0、@一杯茶颜坐一天 0.66~1.0）。
-       不用重心猜——白底截图会把重心拉回中间，水印就留在框外。改成中段、右段各查一次，有白字就各修各的。 */
-    const BY0 = Math.floor(H * 0.885);
-    let ml = 0, mnl = 0, mr = 0, mnr = 0;
-    let pkL = -1, pkR = -1, bcL = -1, bcR = -1;
+    let wp = 0, wn = 0, sx = 0;
     const wy = Math.max(1, Math.round(H * 0.0015));
-    const xl0 = FX0, xl1 = Math.floor(W * 0.60);
-    const xr0 = Math.floor(W * 0.62), xr1 = Math.floor(W * 0.998);
-    let cl = 0, cr = 0;
     for (let y = FY0; y < FY1; y += wy) {
       for (let x = 0; x < W; x += 4) {
         const i = (y * W + x) * 4;
         const r = px[i], g = px[i + 1], b = px[i + 2];
         const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
         const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
-        const white = mx > 196 && mx - mn < 40;
-        if (x >= xl0 && x < xl1) { mnl++; if (white) { ml++; cl++; } }
-        else if (x >= xr0 && x < xr1) { mnr++; if (white) { mr++; cr++; } }
+        wn++;
+        if (mx > 196 && mx - mn < 40) { wp++; sx += x; }
       }
-      if (cl > bcL) { bcL = cl; pkL = y; }
-      if (cr > bcR) { bcR = cr; pkR = y; }
-      cl = 0; cr = 0;
     }
-    const wpl = mnl ? ml / mnl : 0, wpr = mnr ? mr / mnr : 0;
-    /* 白像素还得「扎堆在一两条横排上」才算字。衣服织物、白墙、雪地虽然也白，但纵向摊得很开，
-       y 标准差大，这时别动——否则整片底边会被翻出一层重复纹理。 */
-    /* 框顶别死压 0.885H：有的水印贴得很底（0.955 才起笔），照 0.885 擦会把上方正文（姓名、字幕）
-       一起镜像翻出来。改成从实测白字的第一行往上留 1% 高起框，只罩住字本身。 */
-    /* 用白像素最密的那一行当水印的中线，往上留 2% 高起框：水印字高约 2.5~3%H，
-       这样框只罩住字本身，不会连上方正文（姓名、字幕）一起镜像翻出来。 */
-    /* 白底/浅底（白墙、白纸、白衣服）里没有「白字更亮」这回事，峰值行会被背景带跑，
-       这种直接按微博一贯的贴底位置取 0.94H；只有深色背景上白字够亮时，才用峰值行往上留 2%。 */
-    const topOf = (t, wpv) => {
-      if (wpv > 0.15 || t < 0) return Math.floor(H * 0.92);
-      /* 峰值行只是字最密的那一行，水印整条比它高得多：往上留 5%H 才盖得住整串字，
-         留 2% 会只剩下半截、上半截被镜像翻回去，看起来像「没去掉」。 */
-      return Math.min(Math.floor(H * 0.95), Math.max(Math.floor(H * 0.85), t - Math.round(H * 0.05)));
-    };
-    const boxes = [];
-    if (wpl > 0.5 && wpr > 0.5) {
-      boxes.push({ x0: FX0, y0: topOf(pkL, wpl), x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-wide' });
-    } else if (wpr > 0.008 && wpr > wpl * 1.5) {
-      boxes.push({ x0: Math.floor(W * 0.60), y0: topOf(pkR, wpr), x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-corner' });
-    } else if (wpl > 0.004) {
-      boxes.push({ x0: FX0, y0: topOf(pkL, wpl), x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' });
+    const wpRatio = wn ? wp / wn : 0;
+    const cxw = wp ? sx / wp / W : 0.5;
+    if (o.dbg) o.dbg.push({ forced: true, wp: +wpRatio.toFixed(4), cx: +cxw.toFixed(3) });
+    if (wpRatio < 0.003) return [];
+
+    const BY0 = Math.floor(H * 0.885);
+
+    /* 微博水印有两个常见位置：图集照在底部正中；转载的海报/长图在右下角。
+       按白像素的横向重心分开处理——右下角那种如果套居中框，会把画面中间的
+       主体（图表、logo、人脸）一起翻掉，而真正的角标水印反而漏在框外。 */
+    if (cxw > 0.70) {
+      const rx0 = Math.floor(W * 0.82), ry0 = BY0;
+      return [{ x0: rx0, y0: ry0, x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-corner' }];
     }
-    if (o.dbg) o.dbg.push({ forced: true, wpl: +wpl.toFixed(4), wpr: +wpr.toFixed(4), boxes: boxes.map(b => b.mode).join('|') });
-    return boxes;
+    return [{ x0: FX0, y0: BY0, x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' }];
   }
 
   const ds = Math.max(1, Math.ceil(Math.sqrt((bw * bh) / 1.2e6)));
@@ -395,7 +368,7 @@ export function repairBox(px, W, H, box) {
       }
     }
     /* 左右边缘羽化：框的左右两侧本来就是干净画面，混回去把竖直接缝化掉 */
-    const feX = (box.mode === 'forced-corner' || box.mode === 'forced-wide') ? 0 : Math.max(4, Math.min(Math.round(bw * 0.10), Math.round(bw * 0.5)));
+    const feX = Math.max(4, Math.min(Math.round(bw * 0.10), Math.round(bw * 0.5)));
     for (let x = 0; x < feX; x++) {
       const a = (x + 1) / (feX + 1);
       for (let y = fe - 0; y < bh; y++) {
@@ -404,8 +377,13 @@ export function repairBox(px, W, H, box) {
         px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
         px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
       }
-      /* 右侧不羽化：右对齐水印的右端就贴着右边距，把 orig（含水印）混回去等于把最后一个字原样贴回画面，
-         实测「@一杯茶颜坐一天」的「天」一直糊在右下角就是这个原因。贴边处本来也没有接缝要化。 */
+      const xr = bw - 1 - x;
+      for (let y = fe - 0; y < bh; y++) {
+        const di = ((y0 + y) * W + x0 + xr) * 4, oi = (y * bw + xr) * 4;
+        px[di] = Math.round(px[di] * a + orig[oi] * (1 - a));
+        px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
+        px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
+      }
     }
     return { marked: bw * bh, box: { x0, y0, x1, y1 } };
   }
