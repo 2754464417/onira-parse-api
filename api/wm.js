@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-17';
+export const BUILD = 'wm-20261225-18';
 
 export const config = { api: { bodyParser: false } };
 
@@ -264,7 +264,7 @@ export function detectWatermark(px, W, H, opts) {
        红毯、黑幕布、纯色场景几乎没有 → 直接放过，别把好图翻出一片倒影。
        有白字（或大面积白背景）才换——白背景换掉也无痕迹。 */
     let wp = 0, wn = 0, sx = 0;
-    const wy = Math.max(1, Math.round(H * 0.02));
+    const wy = Math.max(1, Math.round(H * 0.0015));
     for (let y = FY0; y < FY1; y += wy) {
       for (let x = 0; x < W; x += 4) {
         const i = (y * W + x) * 4;
@@ -278,16 +278,18 @@ export function detectWatermark(px, W, H, opts) {
     const wpRatio = wn ? wp / wn : 0;
     const cxw = wp ? sx / wp / W : 0.5;
     if (o.dbg) o.dbg.push({ forced: true, wp: +wpRatio.toFixed(4), cx: +cxw.toFixed(3) });
-    if (wpRatio < 0.004) return [];
+    if (wpRatio < 0.003) return [];
+
+    const BY0 = Math.floor(H * 0.885);
 
     /* 微博水印有两个常见位置：图集照在底部正中；转载的海报/长图在右下角。
        按白像素的横向重心分开处理——右下角那种如果套居中框，会把画面中间的
        主体（图表、logo、人脸）一起翻掉，而真正的角标水印反而漏在框外。 */
     if (cxw > 0.70) {
-      const rx0 = Math.floor(W * 0.82), ry0 = Math.floor(H * 0.885);
+      const rx0 = Math.floor(W * 0.82), ry0 = BY0;
       return [{ x0: rx0, y0: ry0, x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-corner' }];
     }
-    return [{ x0: FX0, y0: FY0, x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' }];
+    return [{ x0: FX0, y0: BY0, x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' }];
   }
 
   const ds = Math.max(1, Math.ceil(Math.sqrt((bw * bh) / 1.2e6)));
