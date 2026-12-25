@@ -4,6 +4,13 @@
   "private": true,
   "type": "module",
   "description": "多平台无水印解析独立 API（抖音 / 快手 / 微博 / 小红书 / B站中继），可部署到 Vercel / Deno Deploy / Netlify",
-  "engines": { "node": ">=18" },
-  "scripts": { "dev": "node dev-server.mjs" }
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "dev": "node dev-server.mjs"
+  },
+  "dependencies": {
+    "jpeg-js": "^0.4.4"
+  }
 }
