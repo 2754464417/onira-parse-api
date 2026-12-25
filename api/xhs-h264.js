@@ -85,6 +85,7 @@ export default async function handler(req, res) {
   }
 
   const diag = String(req.query.diag || '');
+  const wantsHd = String(req.query.q || '') === 'hd';
   const src = String(req.query.src || '');
   if (!CDN.test(src)) return res.status(403).json({ ok: false, error: 'only xhs cdn' });
   if (!FFMPEG) return res.status(500).json({ ok: false, error: 'ffmpeg missing' });
@@ -93,6 +94,7 @@ export default async function handler(req, res) {
   const dir = path.join(os.tmpdir(), 'xh' + stamp);
   const inFile = path.join(dir, 'in.mp4');
   const outFile = path.join(dir, 'out.mp4');
+  let streaming = false;   // 流式档自己管临时目录，别让 finally 提前删掉还在读的源文件
 
   try {
     const steps = {};
@@ -119,8 +121,48 @@ export default async function handler(req, res) {
     if (dur > 150) {
       return res.status(413).json({ ok: false, error: 'too_long', duration: Math.round(dur), hint: '超过 150 秒的视频不转码（成品会超出发送上限）' });
     }
-    const budgetK = dur > 0 ? Math.floor((3.4 * 1024 * 8) / dur) : 1200;
-    const vK = Math.max(320, Math.min(1500, budgetK - 96));
+    /* 高清档（q=hd）：1080P 长边 1920 + CRF 21，**流式**边转边发 fMP4。
+       Vercel 的 4.5MB 响应上限只约束非流式响应（官方文档：streamed responses 不受限），
+       所以这一档可以给出 12~18MB 的高码率成品，浏览器拿到 moov 就能开播，不用等转完。 */
+    if (wantsHd) {
+      streaming = true;
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Xhs-H264', 'hd-stream 1080p crf21');
+      const p = spawn(FFMPEG, [
+        '-hide_banner', '-loglevel', 'error',
+        '-i', inFile,
+        '-c:v', 'libx264', '-preset', 'veryfast', '-threads', '4', '-profile:v', 'high', '-level', '4.1',
+        '-crf', '21', '-maxrate', '6M', '-bufsize', '12M',
+        '-vf', "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))'",
+        '-c:a', 'aac', '-b:a', '128k', '-ac', '2',
+        '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+        '-f', 'mp4', 'pipe:1'
+      ], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let tail = '';
+      p.stderr.on('data', (d) => { tail = (tail + d.toString()).slice(-600); });
+      p.stdout.pipe(res);
+      let done = false;
+      const cleanup = () => {
+        if (done) return;
+        done = true;
+        try { p.kill('SIGKILL'); } catch (e) {}
+        fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+      };
+      res.on('close', cleanup);
+      p.on('close', () => {
+        cleanup();
+        if (!res.writableEnded) { try { res.end(); } catch (e) {} }
+      });
+      p.on('error', () => {
+        cleanup();
+        if (!res.writableEnded) { try { res.end(); } catch (e) {} }
+      });
+      return;
+    }
+
+    const budgetK = dur > 0 ? Math.floor((3.4 * 1024 * 8) / dur) : 1200;    const vK = Math.max(320, Math.min(1500, budgetK - 96));
     const t0 = Date.now();
     const rr = await run(FFMPEG, [
       '-hide_banner', '-loglevel', 'error', '-y',
@@ -148,6 +190,6 @@ export default async function handler(req, res) {
   } catch (e) {
     return res.status(500).json({ ok: false, error: String((e && e.message) || e) });
   } finally {
-    try { await fs.rm(dir, { recursive: true, force: true }); } catch (e) {}
+    if (!streaming) { try { await fs.rm(dir, { recursive: true, force: true }); } catch (e) {} }
   }
 }
