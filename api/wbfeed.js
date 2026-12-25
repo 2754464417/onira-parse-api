@@ -41,6 +41,7 @@ export default async function handler(req, res) {
   const v = await visitor();
   const cookie = [v.sub ? 'SUB=' + v.sub : '', v.subp ? 'SUBP=' + v.subp : ''].filter(Boolean).join('; ');
   const posts = [];
+  const dbg = [];
   try {
     for (let p = 1; p <= pages; p++) {
       const u = 'https://m.weibo.cn/api/container/getIndex?type=uid&value=' + uid + '&containerid=107603' + uid + '&page=' + p;
@@ -52,7 +53,9 @@ export default async function handler(req, res) {
         },
         signal: AbortSignal.timeout(12000)
       });
-      const j = await r.json().catch(() => null);
+      const rawTxt = await r.text();
+      let j = null; try { j = JSON.parse(rawTxt); } catch (e) { j = null; }
+      if (req.query && req.query.dbg) dbg.push({ p, status: r.status, head: rawTxt.slice(0, 200) });
       const cards = (j && j.data && j.data.cards) || [];
       for (const c of cards) {
         const mb = c && c.mblog;
@@ -70,7 +73,7 @@ export default async function handler(req, res) {
       if (!(j && j.ok === 1)) break;
     }
     res.setHeader('Cache-Control', 'no-store');
-    res.status(200).json({ ok: true, uid, posts });
+    res.status(200).json({ ok: true, uid, posts, ...(req.query && req.query.dbg ? { dbg } : {}) });
   } catch (e) {
     res.status(500).json({ ok: false, error: String((e && e.message) || e).slice(0, 80) });
   }
