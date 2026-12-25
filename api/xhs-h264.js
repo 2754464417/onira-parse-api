@@ -77,20 +77,33 @@ export default async function handler(req, res) {
     steps.fetchMs = Date.now() - tF;
     if (!r.ok) return res.status(502).json({ ok: false, error: 'src fetch ' + r.status });
     const buf = Buffer.from(await r.arrayBuffer());
-    if (buf.length > 24 * 1024 * 1024) return res.status(413).json({ ok: false, error: 'source too large', size: buf.length });
+    if (buf.length > 40 * 1024 * 1024) return res.status(413).json({ ok: false, error: 'source too large', size: buf.length });
     await fs.writeFile(inFile, buf);
 
+    /* 先问时长：Vercel 函数响应体硬上限 4.5MB，所以码率必须按「时长」反推，
+       否则 3 分钟的视频转出来 10MB 直接被网关掐掉。超过 150 秒的干脆不转（画质会烂到没意义）。 */
+    const info = await run(FFMPEG, ['-hide_banner', '-i', inFile], 8000);
+    const dm = String(info.err || '').match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+    const dur = dm ? (Number(dm[1]) * 3600 + Number(dm[2]) * 60 + Number(dm[3])) : 0;
+    if (dur > 150) {
+      return res.status(413).json({ ok: false, error: 'too_long', duration: Math.round(dur), hint: '超过 150 秒的视频不转码（成品会超出发送上限）' });
+    }
+    const budgetK = dur > 0 ? Math.floor((3.4 * 1024 * 8) / dur) : 1200;
+    const vK = Math.max(320, Math.min(1500, budgetK - 96));
     const t0 = Date.now();
     const rr = await run(FFMPEG, [
       '-hide_banner', '-loglevel', 'error', '-y',
       '-i', inFile,
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-profile:v', 'high', '-level', '4.0',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-level', '4.0',
+      '-b:v', vK + 'k', '-maxrate', vK + 'k', '-bufsize', (vK * 2) + 'k',
       '-vf', "scale='if(gt(iw,ih),min(1280,iw),-2)':'if(gt(iw,ih),-2,min(1280,ih))'",
       '-c:a', 'aac', '-b:a', '96k', '-ac', '2',
       '-movflags', '+faststart',
       outFile
     ], 42000);
     steps.ffmpegMs = Date.now() - t0;
+    steps.duration = Math.round(dur * 10) / 10;
+    steps.vKbps = vK;
     if (!rr.ok) return res.status(500).json({ ok: false, error: 'ffmpeg failed', timeout: !!rr.timeout, detail: String(rr.err || '').slice(0, 300), steps });
 
     const out = await fs.readFile(outFile);
