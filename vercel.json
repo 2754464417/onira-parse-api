@@ -2,10 +2,6 @@
   "functions": {
     "api/*.js": {
       "maxDuration": 60
-    },
-    "api/xhs-h264.js": {
-      "maxDuration": 60,
-      "includeFiles": "node_modules/ffmpeg-static/**"
     }
   },
   "rewrites": [

@@ -1,20 +1,22 @@
 /* 小红书「兼容档」服务端转码：把平台的无角标 WEB 档（MP4_WEB_537，H.265）转成
- * 任何浏览器/手机都能直接播的 H.264 + AAC，做到「无水印 + 有声 + 能播」三件事同时成立。
- * 只转码平台已下发的小文件档（720P，通常 1~3MB），不碰几十 MB 的原片：
- * 既避开 Vercel 的 4.5MB 响应上限，也把 CPU 时间压在 60s 函数上限之内。
- * 用法：GET /api/xhs-h264?src=<urllib 编码后的直链>
+ * 任何浏览器/手机都能直接播的 H.264 + AAC，让「无水印 + 有声 + 能播」同时成立。
+ * 只处理平台已下发的 720P 小档（1~3MB），不碰几十 MB 的原片：
+ * 既避开 Vercel 的 4.5MB 响应上限，也把 CPU 压在 60s 函数上限内。
+ * 用法：
+ *   GET /api/xhs-h264?check=1            自检：返回 ffmpeg 可执行与版本
+ *   GET /api/xhs-h264?src=<urlencoded>   转码并直接返回 mp4
  * 只允许小红书 CDN 域名，避免变成任意文件代理。 */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { createRequire } from 'node:module';
 
-export const config = { api: { bodyParser: false } };
-
+const require = createRequire(import.meta.url);
 let FFMPEG = '';
 try {
-  const mod = await import('ffmpeg-static');
-  FFMPEG = (mod && (mod.default || mod)) || '';
+  const v = require('ffmpeg-static');
+  FFMPEG = typeof v === 'string' ? v : (v && v.default) || '';
 } catch (e) {
   FFMPEG = '';
 }
@@ -23,16 +25,34 @@ const CDN = /^https?:\/\/([a-z0-9-]+\.)*(xhscdn\.com|rednotecdn\.com)\//i;
 
 function run(bin, args, timeoutMs) {
   return new Promise((resolve) => {
-    const p = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let out = '';
     let err = '';
-    const t = setTimeout(() => { try { p.kill('SIGKILL'); } catch (e) {} resolve({ ok: false, err: err + ' timeout' }); }, timeoutMs);
+    let done = false;
+    const finish = (o) => { if (!done) { done = true; clearTimeout(t); resolve(o); } };
+    const p = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const t = setTimeout(() => { try { p.kill('SIGKILL'); } catch (e) {} finish({ ok: false, timeout: true, out, err }); }, timeoutMs);
+    p.stdout.on('data', (d) => { out += d.toString(); });
     p.stderr.on('data', (d) => { err += d.toString(); });
-    p.on('error', (e) => { clearTimeout(t); resolve({ ok: false, err: String(e && e.message || e) }); });
-    p.on('close', (code) => { clearTimeout(t); resolve({ ok: code === 0, code, err }); });
+    p.on('error', (e) => finish({ ok: false, err: err + String((e && e.message) || e) }));
+    p.on('close', (code) => finish({ ok: code === 0, code, out, err }));
   });
 }
 
 export default async function handler(req, res) {
+  const check = String(req.query.check || '');
+  if (check) {
+    const r = await run(FFMPEG || 'ffmpeg', ['-version'], 8000);
+    return res.status(200).json({
+      bin: FFMPEG || '(none)',
+      exists: !!FFMPEG,
+      ok: r.ok,
+      code: r.code,
+      timeout: !!r.timeout,
+      out: String(r.out || '').slice(0, 160),
+      err: String(r.err || '').slice(0, 160)
+    });
+  }
+
   const src = String(req.query.src || '');
   if (!CDN.test(src)) return res.status(403).json({ ok: false, error: 'only xhs cdn' });
   if (!FFMPEG) return res.status(500).json({ ok: false, error: 'ffmpeg missing' });
@@ -53,10 +73,9 @@ export default async function handler(req, res) {
     });
     if (!r.ok) return res.status(502).json({ ok: false, error: 'src fetch ' + r.status });
     const buf = Buffer.from(await r.arrayBuffer());
-    if (buf.length > 24 * 1024 * 1024) return res.status(413).json({ ok: false, error: 'source too large for in-function transcode', size: buf.length });
+    if (buf.length > 24 * 1024 * 1024) return res.status(413).json({ ok: false, error: 'source too large', size: buf.length });
     await fs.writeFile(inFile, buf);
 
-    // 720P、AAC 立体声、faststart，方便边下边播
     const t0 = Date.now();
     const rr = await run(FFMPEG, [
       '-hide_banner', '-loglevel', 'error', '-y',
@@ -67,14 +86,13 @@ export default async function handler(req, res) {
       '-movflags', '+faststart',
       outFile
     ], 42000);
-    if (!rr.ok) return res.status(500).json({ ok: false, error: 'ffmpeg failed', detail: String(rr.err || '').slice(0, 300) });
+    if (!rr.ok) return res.status(500).json({ ok: false, error: 'ffmpeg failed', timeout: !!rr.timeout, detail: String(rr.err || '').slice(0, 300) });
 
     const out = await fs.readFile(outFile);
-    const ms = Date.now() - t0;
     res.setHeader('Content-Type', 'video/mp4');
     res.setHeader('Content-Length', String(out.length));
     res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.setHeader('X-Xhs-H264', `ok ${buf.length}->${out.length} ${ms}ms`);
+    res.setHeader('X-Xhs-H264', `ok ${buf.length}->${out.length} ${Date.now() - t0}ms`);
     return res.status(200).send(out);
   } catch (e) {
     return res.status(500).json({ ok: false, error: String((e && e.message) || e) });
