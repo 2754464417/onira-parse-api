@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-34';
+export const BUILD = 'wm-20261225-28';
 
 export const config = { api: { bodyParser: false } };
 
@@ -305,13 +305,16 @@ export function detectWatermark(px, W, H, opts) {
       if (wpv > 0.15 || t < 0) return Math.floor(H * 0.92);
       /* 峰值行只是字最密的那一行，水印整条比它高得多：往上留 5%H 才盖得住整串字，
          留 2% 会只剩下半截、上半截被镜像翻回去，看起来像「没去掉」。 */
-      return Math.floor(H * 0.885);
+      return Math.min(Math.floor(H * 0.95), Math.max(Math.floor(H * 0.85), t - Math.round(H * 0.05)));
     };
-    /* 既然替换只动「比上方更亮的那层白字笔画」，背景和正文都不会被碰，那左右两段可以都修，
-       阈值也可以放低——多修一段的代价只是一点点纹理被抹平，不会翻出重复。 */
     const boxes = [];
-    if (wpl > 0.0025) boxes.push({ x0: FX0, y0: BY0, x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' });
-    if (wpr > 0.0025) boxes.push({ x0: Math.floor(W * 0.60), y0: BY0, x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-corner' });
+    if (wpl > 0.5 && wpr > 0.5) {
+      boxes.push({ x0: FX0, y0: topOf(pkL, wpl), x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-wide' });
+    } else if (wpr > 0.008 && wpr > wpl * 1.5) {
+      boxes.push({ x0: Math.floor(W * 0.60), y0: topOf(pkR, wpr), x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-corner' });
+    } else if (wpl > 0.004) {
+      boxes.push({ x0: FX0, y0: topOf(pkL, wpl), x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' });
+    }
     if (o.dbg) o.dbg.push({ forced: true, wpl: +wpl.toFixed(4), wpr: +wpr.toFixed(4), boxes: boxes.map(b => b.mode).join('|') });
     return boxes;
   }
@@ -373,31 +376,9 @@ export function repairBox(px, W, H, box) {
         orig[oi] = px[di]; orig[oi + 1] = px[di + 1]; orig[oi + 2] = px[di + 2]; orig[oi + 3] = px[di + 3];
       }
     }
-    /* 关键判据：水印是「压在画面上的一层亮字」，同一个 x 往上移 4%H 就是它背后的画面。
-       只有「比上方那块更亮 + 接近中性白」的像素才当笔画替换；纸面、衣服、桌面上的
-       深色正文都比参考暗，天然排除。这样浅底上的白字也能挑出来，而正文不会被翻一份。 */
-    const refDy = Math.max(4, Math.round(H * 0.04));
-    /* 两遍走：先把「该换的笔画」在原始像素上标出来，再统一替换。
-       边扫边换会让后面的行把刚换亮的像素当参考，越往下越判不出来（实测右侧会剩一截字）。 */
-    const mk = new Uint8Array(bw * bh);
-    for (let y = y0; y <= y1; y++) {
-      const ry = Math.max(0, y - refDy);
-      for (let x = 0; x < bw; x++) {
-        const di = (y * W + x0 + x) * 4, ri = (ry * W + x0 + x) * 4;
-        const r = px[di], g = px[di + 1], b = px[di + 2];
-        const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
-        const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
-        if (mx < 145 || mx - mn > 52) continue;
-        const lr = (px[ri] + px[ri + 1] + px[ri + 2]) / 3;
-        const lc = (r + g + b) / 3;
-        if (lc - lr < 10) continue;
-        mk[(y - y0) * bw + x] = 1;
-      }
-    }
     for (let y = y0; y <= y1; y++) {
       const sy = Math.max(0, 2 * y0 - 1 - y);
       for (let x = 0; x < bw; x++) {
-        if (!mk[(y - y0) * bw + x]) continue;
         const di = (y * W + x0 + x) * 4, si = (sy * W + x0 + x) * 4;
         px[di] = px[si]; px[di + 1] = px[si + 1]; px[di + 2] = px[si + 2]; px[di + 3] = px[si + 3];
       }
