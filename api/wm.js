@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-10';
+export const BUILD = 'wm-20261225-11';
 
 export const config = { api: { bodyParser: false } };
 
@@ -240,75 +240,39 @@ function scanBand(px, W, H, yTop, yBot, weight, dbg) {
 
 export function detectWatermark(px, W, H, opts) {
   const o = opts || {};
-  const bands = [
-    [Math.floor(H * 0.84), H, 1.0],
-    [0, Math.floor(H * 0.16), 0.55],
-  ];
-  let best = null;
-  for (const [a, b, w] of bands) {
-    const r = scanBand(px, W, H, a, b, w);
-    if (r && (!best || r.score > best.score)) best = r;
-  }
-  if (best) {
-    const rowH = Math.max(8, best.y1 - best.y0);
-    const leftLimit = Math.max(0, best.x0 - Math.round(rowH * 1.7));
-    /* 微博水印的形态很固定：底部、居中、一串字（宽 12%~64%），字高 0.8%~4.5%。
-       任何偏离这个形态的命中都当误检丢掉，宁可不处理也不破坏原图。 */
-    const bwW = (best.x1 - leftLimit) / W, bhH = (best.y1 - best.y0) / H;
-    const cxN = (best.x0 + best.x1) / 2 / W;
-    const botN = best.y1 / H;
-    if (bwW < 0.12 || bwW > 0.64 || bhH < 0.006 || bhH > 0.05 || botN < 0.93 ||
-        cxN < 0.26 || cxN > 0.74) {
-      if (o.dbg) o.dbg.push({ reject: 'shape', bwW: +bwW.toFixed(3), bhH: +bhH.toFixed(4), cxN: +cxN.toFixed(3), botN: +botN.toFixed(3) });
-      return [];
-    }
-    return [{
-      x0: Math.round(leftLimit), y0: Math.round(best.y0),
-      x1: Math.round(best.x1), y1: Math.round(best.y1),
-      score: best.score, n: best.n, mode: 'scan',
-    }];
-  }
-  if (o.strict) return [];
+  /* 微博水印是「固定在底部正中、横跨约 45% 宽的一条」的半透明白字。
+     浅色衣服上的半透明字，靠「比周围更亮」根本抓不住（对比不到 10 级），
+     所以这里不再猜框，直接锁定那一条，只回答一个问题：这一条里有没有字的笔画边缘？
+     有 → 整条换掉（干净、不留半个字）；没有 → 原样返回（不动好图）。 */
+  const x0 = Math.floor(W * 0.275), x1 = Math.floor(W * 0.725);
+  const y0 = Math.floor(H * 0.915), y1 = H - 1;
+  const bw = x1 - x0, bh = y1 - y0;
+  if (bw < 80 || bh < 20) return [];
 
-  /* 兜底：底部居中带 */
-  const fx0 = Math.floor(W * 0.28), fx1 = Math.floor(W * 0.72);
-  const fy0 = Math.floor(H * 0.925), fy1 = H - 1;
-  if (fy1 - fy0 < 8 || fx1 - fx0 < 20) return [];
-  const bw = fx1 - fx0;
-  const refTop = Math.max(0, fy0 - Math.round(H * 0.03));
-  const base = new Float32Array(bw);
-  for (let x = 0; x < bw; x++) {
-    const col = [];
-    for (let y = refTop; y < fy0 - 1; y++) {
-      const i = (y * W + (fx0 + x)) * 4;
-      col.push(0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]);
-    }
-    base[x] = col.length ? medianArr(col) : 128;
-  }
-  let cnt = 0, minY = 1e9, maxY = -1, minX = 1e9, maxX = -1;
-  for (let y = fy0; y <= fy1; y++) {
-    for (let x = 0; x < bw; x++) {
-      const i = (y * W + (fx0 + x)) * 4;
+  const ds = Math.max(1, Math.ceil(Math.sqrt((bw * bh) / 1.2e6)));
+  let edge = 0, tot = 0, strong = 0;
+  const step = ds;
+  for (let y = y0; y + 2 * step <= y1; y += step) {
+    for (let x = x0; x + 2 * step <= x1; x += step) {
+      const i = (y * W + x) * 4, ix = (y * W + x + 2 * step) * 4, iy = ((y + 2 * step) * W + x) * 4;
       const l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
-      const ch = Math.max(px[i], px[i + 1], px[i + 2]) - Math.min(px[i], px[i + 1], px[i + 2]);
-      if (l - base[x] > 9 && ch < 55 && l > 140) {
-        cnt++;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-      }
+      const lx = 0.299 * px[ix] + 0.587 * px[ix + 1] + 0.114 * px[ix + 2];
+      const ly = 0.299 * px[iy] + 0.587 * px[iy + 1] + 0.114 * px[iy + 2];
+      const g = Math.abs(l - lx) + Math.abs(l - ly);
+      tot++;
+      if (g > 16) edge++;
+      if (g > 60) strong++;
     }
   }
-  const area = (fy1 - fy0 + 1) * bw;
-  if (cnt < area * 0.004 || cnt > area * 0.3) return [];
-  if ((maxY - minY) > H * 0.05 || (maxX - minX) < W * 0.08) return [];
-  const padY = Math.round(H * 0.004), padX = Math.round(W * 0.004);
-  return [{
-    x0: Math.max(0, fx0 + minX - padX), y0: Math.max(0, minY - padY),
-    x1: Math.min(W - 1, fx0 + maxX + padX), y1: Math.min(H - 1, maxY + padY),
-    score: 0, n: 0, mode: 'center-band',
-  }];
+  const edgeRatio = tot ? edge / tot : 0;
+  const strongRatio = tot ? strong / tot : 0;
+  if (o.dbg) o.dbg.push({ fixed: true, edgeRatio: +edgeRatio.toFixed(3), strongRatio: +strongRatio.toFixed(3), tot });
+
+  /* 字的笔画在 45%W×8.5%H 这条里大约贡献 6%~25% 的边缘像素；
+     太平（纯色布料/虚化地面）和太乱（大纹理）都不像水印 */
+  if (edgeRatio < 0.020 || edgeRatio > 0.55) return [];
+
+  return [{ x0, y0, x1, y1, score: edgeRatio * 10, n: 0, mode: 'fixed-band' }];
 }
 
 export function repairBox(px, W, H, box) {
@@ -321,7 +285,7 @@ export function repairBox(px, W, H, box) {
 
   /* 水印贴着图片底边时，下方根本没有参考像素，任何插值都只能靠左右拉 → 出条纹和残影。
      这种情况直接用「框上沿之上」的内容做垂直镜像，画面延续最自然，也不会留笔画。 */
-  if (y1 >= H - Math.max(3, Math.round(H * 0.012))) {
+  if (true) {   /* 一律用「框上方镜像」：局部插值在水印上必然留影，镜像源干净就不会有字 */
     const orig = new Uint8Array(bw * bh * 4);
     for (let y = y0; y <= y1; y++) {
       for (let x = 0; x < bw; x++) {
