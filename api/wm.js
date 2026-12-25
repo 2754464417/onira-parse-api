@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-9';
+export const BUILD = 'wm-20261225-10';
 
 export const config = { api: { bodyParser: false } };
 
@@ -600,23 +600,31 @@ async function encode(px, W, H, quality) {
 }
 
 export async function repairImage(buf, maxW = 0, opts = {}) {
-  let { px, W, H } = await decode(buf);
+  const dec = await decode(buf);
+  let px = dec.px, W = dec.W, H = dec.H;
   const srcW = W, srcH = H;
   const t0 = Date.now();
 
-  /* 预览档（w=xxx）不必拿整张原图算：先缩到目标宽的 1.8 倍再检测修补，
-     水印笔画仍有 30px 上下，够准；像素少 4 倍，耗时直接砍掉一大半。
-     下载档（maxW=0）照旧全分辨率处理，保证出图就是原尺寸。 */
+  /* 检测一律在原图上做：缩过之后水印笔画会被插值糊掉，阈值就不准了（实测同一张图能漏检）。 */
+  const rawBoxes = opts.box ? [opts.box] : detectWatermark(px, W, H, opts);
+  const detectMs = Date.now() - t0;
+
+  /* 修补可以在「目标宽的 1.8 倍」的画布上做：水印还有 40~50px 高，镜像补齐看不出差别，
+     像素却少 3-4 倍，预览档（w=xxx）耗时从 2.4s 掉到 0.5s 上下。下载档（maxW=0）仍按原分辨率。 */
   const preCap = maxW > 0 ? Math.round(maxW * 1.8) : 0;
+  let boxes = rawBoxes;
   if (preCap > 0 && W > preCap) {
     const s = await sharp(Buffer.from(px.buffer, px.byteOffset, px.length), { raw: { width: W, height: H, channels: 4 } })
       .resize({ width: preCap, kernel: 'lanczos3' }).raw().toBuffer({ resolveWithObject: true });
+    const k = s.info.width / W;
     px = new Uint8Array(s.data);
     W = s.info.width; H = s.info.height;
+    boxes = rawBoxes.map((b) => ({
+      ...b,
+      x0: Math.round(b.x0 * k), x1: Math.round(b.x1 * k),
+      y0: Math.round(b.y0 * k), y1: Math.round(b.y1 * k),
+    }));
   }
-
-  const boxes = opts.box ? [opts.box] : detectWatermark(px, W, H, opts);
-  const detectMs = Date.now() - t0;
 
   let marked = 0;
   const done = [];
@@ -627,8 +635,8 @@ export async function repairImage(buf, maxW = 0, opts = {}) {
   }
 
   /* 无水印且不需要缩放 → 原字节直接返回（最快） */
-  if (!marked && !(maxW > 0 && W > maxW)) {
-    return { buf, stats: { w: W, h: H, srcW, srcH, marked: 0, boxes: [], detectMs, passthru: true } };
+  if (!marked && !(maxW > 0 && srcW > maxW)) {
+    return { buf, stats: { w: srcW, h: srcH, srcW, srcH, marked: 0, boxes: [], detectMs, passthru: true } };
   }
 
   let data = px, ow = W, oh = H;
@@ -638,7 +646,7 @@ export async function repairImage(buf, maxW = 0, opts = {}) {
     data = new Uint8Array(s.data);
     ow = s.info.width; oh = s.info.height;
   }
-  const out = await encode(data, ow, oh, ow < W ? 90 : 94);
+  const out = await encode(data, ow, oh, ow < srcW ? 90 : 94);
   return { buf: out, stats: { w: ow, h: oh, srcW, srcH, marked, boxes: done, detectMs } };
 }
 
