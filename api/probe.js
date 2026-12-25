@@ -20,6 +20,33 @@ export default async function handler(req, res) {
       redirect: 'follow',
       signal: AbortSignal.timeout(12000)
     });
+    /* mode=json：按 JSON 解析（顺带让运行时自己解 gzip/br），只回字段名与截断样本，便于对着真实结构写解析器 */
+    if (String(req.query.mode || '') === 'json') {
+      let j = null, err = '';
+      try { j = await r.json(); } catch (e) { err = String((e && e.message) || e); }
+      if (j && typeof j === 'object') {
+        const keys = Object.keys(j);
+        const probe = { keys, ms: Date.now() - t0, status: r.status };
+        if (Array.isArray(j.aweme_list) && j.aweme_list[0]) {
+          const a = j.aweme_list[0];
+          const v = a.video || {};
+          probe.aweme = {
+            aweme_id: a.aweme_id, desc: (a.desc || '').slice(0, 60),
+            author: (a.author || {}).unique_id || (a.author || {}).nickname,
+            duration: v.duration,
+            play: ((v.play_addr || {}).url_list || []).slice(0, 1),
+            download: ((v.download_addr || {}).url_list || []).slice(0, 1),
+            cover: (((v.cover || {}).url_list) || []).slice(0, 1),
+            ratio: v.ratio, wm: v.has_watermark,
+            stats: { digg: (a.statistics || {}).digg_count, comment: (a.statistics || {}).comment_count, share: (a.statistics || {}).share_count, play: (a.statistics || {}).play_count }
+          };
+        } else {
+          probe.sample = JSON.stringify(j).slice(0, 500);
+        }
+        return res.status(200).json(probe);
+      }
+      return res.status(200).json({ ok: false, status: r.status, jsonErr: err, ms: Date.now() - t0 });
+    }
     const txt = await r.text().catch(() => '');
     return res.status(200).json({
       ok: r.ok, status: r.status, ms: Date.now() - t0,
