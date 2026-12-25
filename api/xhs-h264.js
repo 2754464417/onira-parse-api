@@ -125,7 +125,7 @@ export default async function handler(req, res) {
     const rr = await run(FFMPEG, [
       '-hide_banner', '-loglevel', 'error', '-y',
       '-i', inFile,
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', '-filter_threads', '1', '-profile:v', 'high', '-level', '4.0',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '4', '-profile:v', 'high', '-level', '4.0',
       '-b:v', vK + 'k', '-maxrate', vK + 'k', '-bufsize', (vK * 2) + 'k',
       '-vf', "scale='if(gt(iw,ih),min(1280,iw),-2)':'if(gt(iw,ih),-2,min(1280,ih))'",
       '-c:a', 'aac', '-b:a', '96k', '-ac', '2',
