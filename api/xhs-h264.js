@@ -53,6 +53,7 @@ export default async function handler(req, res) {
     });
   }
 
+  const diag = String(req.query.diag || '');
   const src = String(req.query.src || '');
   if (!CDN.test(src)) return res.status(403).json({ ok: false, error: 'only xhs cdn' });
   if (!FFMPEG) return res.status(500).json({ ok: false, error: 'ffmpeg missing' });
@@ -63,7 +64,9 @@ export default async function handler(req, res) {
   const outFile = path.join(dir, 'out.mp4');
 
   try {
+    const steps = {};
     await fs.mkdir(dir, { recursive: true });
+    const tF = Date.now();
     const r = await fetch(src, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
@@ -71,6 +74,7 @@ export default async function handler(req, res) {
       },
       signal: AbortSignal.timeout(20000)
     });
+    steps.fetchMs = Date.now() - tF;
     if (!r.ok) return res.status(502).json({ ok: false, error: 'src fetch ' + r.status });
     const buf = Buffer.from(await r.arrayBuffer());
     if (buf.length > 24 * 1024 * 1024) return res.status(413).json({ ok: false, error: 'source too large', size: buf.length });
@@ -86,9 +90,12 @@ export default async function handler(req, res) {
       '-movflags', '+faststart',
       outFile
     ], 42000);
-    if (!rr.ok) return res.status(500).json({ ok: false, error: 'ffmpeg failed', timeout: !!rr.timeout, detail: String(rr.err || '').slice(0, 300) });
+    steps.ffmpegMs = Date.now() - t0;
+    if (!rr.ok) return res.status(500).json({ ok: false, error: 'ffmpeg failed', timeout: !!rr.timeout, detail: String(rr.err || '').slice(0, 300), steps });
 
     const out = await fs.readFile(outFile);
+    steps.outBytes = out.length;
+    if (diag) return res.status(200).json({ ok: true, inBytes: buf.length, steps, mem: Math.round(process.memoryUsage().rss / 1048576) + 'MB' });
     res.setHeader('Content-Type', 'video/mp4');
     res.setHeader('Content-Length', String(out.length));
     res.setHeader('Cache-Control', 'public, max-age=86400');
