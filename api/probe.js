@@ -2,6 +2,20 @@
    只允许媒体/平台域名，避免变成任意 URL 代理。 */
 const ALLOW = /(^|\.)(tiktokv\.com|tiktok\.com|tiktokcdn\.com|twimg\.com|twitter\.com|x\.com|ixigua\.com|ixiguavideo\.com|pipix\.com|acfun\.cn|haokan\.baidu\.com|youtube\.com|googlevideo\.com|ytimg\.com|instagram\.com|cdninstagram\.com|fbcdn\.net|facebook\.com|douyin\.com|kuaishou\.com|weibo\.com|weibo\.cn|xiaohongshu\.com|bilibili\.com|hdslb\.com)$/i;
 
+
+/* 有些平台（TikTok App 接口）会返回 gzip 且不被运行时自动解压，这里手动解一次 */
+async function readBody(r) {
+  const buf = new Uint8Array(await r.arrayBuffer());
+  if (buf[0] === 0x1f && buf[1] === 0x8b) {
+    try {
+      const ds = new DecompressionStream('gzip');
+      const stream = new Blob([buf]).stream().pipeThrough(ds);
+      return await new Response(stream).text();
+    } catch (e) { /* 落到下面的 utf8 解码 */ }
+  }
+  return new TextDecoder('utf-8').decode(buf);
+}
+
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 export default async function handler(req, res) {
@@ -23,7 +37,7 @@ export default async function handler(req, res) {
     /* mode=json：按 JSON 解析（顺带让运行时自己解 gzip/br），只回字段名与截断样本，便于对着真实结构写解析器 */
     if (String(req.query.mode || '') === 'json') {
       let j = null, err = '';
-      try { j = await r.json(); } catch (e) { err = String((e && e.message) || e); }
+      try { j = JSON.parse(await readBody(r)); } catch (e) { err = String((e && e.message) || e); }
       if (j && typeof j === 'object') {
         const keys = Object.keys(j);
         const probe = { keys, ms: Date.now() - t0, status: r.status };
@@ -47,7 +61,7 @@ export default async function handler(req, res) {
       }
       return res.status(200).json({ ok: false, status: r.status, jsonErr: err, ms: Date.now() - t0 });
     }
-    const txt = await r.text().catch(() => '');
+    const txt = await readBody(r).catch(() => '');
     return res.status(200).json({
       ok: r.ok, status: r.status, ms: Date.now() - t0,
       finalUrl: (r.url || '').slice(0, 160),
