@@ -128,7 +128,9 @@ export default async function handler(req, res) {
       streaming = true;
       res.statusCode = 200;
       res.setHeader('Content-Type', 'video/mp4');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      /* 流式转码结果每次都可能不同（vCPU 抖动、可能被 60s 上限截断），绝不能进 CDN/浏览器缓存，
+         否则下一次会拿到上一次的残档。 */
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
       res.setHeader('X-Xhs-H264', 'xhs-hd-720p4m');
       const p = spawn(FFMPEG, [
         '-hide_banner', '-loglevel', 'error',
