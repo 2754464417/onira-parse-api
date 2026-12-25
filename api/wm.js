@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261226-46';
+export const BUILD = 'wm-20261226-47';
 
 export const config = { api: { bodyParser: false } };
 
@@ -466,6 +466,38 @@ function detectBand(px, W, H, winRatio, corner) {
     : { x0: ax0, y0: by0, x1: ax1, y1: by1, score: 99, n: 99, mode: 'center-band' };
 }
 
+/* 补完之后再收一次尾：水里残留的白笔画、镜像带过来的半截亮边，
+   统一按「该列中值 + 45」压回去，只在很窄的这条带里做，画面其余像素一律不动。 */
+export function killWhiteGhost(px, W, H, x0, y0, x1, y1) {
+  const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+  if (bw < 4 || bh < 3) return;
+  /* 每列的「底色」优先取框顶上方那 8 行：整列都被白笔画占满时，框内的中值本身就是白的，
+     拿它当基准等于什么都没做（实测就是这样漏掉一条竖直白线的）。 */
+  const upY1 = y0 - 1, upY0 = Math.max(0, y0 - 8);
+  const useUp = upY1 - upY0 + 1 >= 4;
+  const med = new Float32Array(bw * 3);
+  const tmp = [];
+  for (let x = 0; x < bw; x++) {
+    for (let c = 0; c < 3; c++) {
+      tmp.length = 0;
+      if (useUp) for (let y = upY0; y <= upY1; y++) tmp.push(px[(y * W + x0 + x) * 4 + c]);
+      else for (let y = 0; y < bh; y++) tmp.push(px[((y0 + y) * W + x0 + x) * 4 + c]);
+      tmp.sort((a, b) => a - b);
+      med[x * 3 + c] = tmp[tmp.length >> 1];
+    }
+  }
+  for (let y = 0; y < bh; y++) {
+    for (let x = 0; x < bw; x++) {
+      const i = ((y0 + y) * W + x0 + x) * 4;
+      const l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+      const ml = 0.299 * med[x * 3] + 0.587 * med[x * 3 + 1] + 0.114 * med[x * 3 + 2];
+      if (l > ml + 45) {
+        px[i] = med[x * 3]; px[i + 1] = med[x * 3 + 1]; px[i + 2] = med[x * 3 + 2];
+      }
+    }
+  }
+}
+
 export function repairBox(px, W, H, box) {
   const padY = Math.max(2, Math.round(H * 0.004));
   const padX = Math.max(3, Math.round(W * 0.006));
@@ -483,6 +515,42 @@ export function repairBox(px, W, H, box) {
         const di = (y * W + x0 + x) * 4, oi = ((y - y0) * bw + x) * 4;
         orig[oi] = px[di]; orig[oi + 1] = px[di + 1]; orig[oi + 2] = px[di + 2]; orig[oi + 3] = px[di + 3];
       }
+    }
+    /* 框顶正上方如果压着一条白笔画（视频帧里的字幕最常见），垂直镜像会把这笔画往下拖成
+       一道长白杠，比水印还显眼；这种情况改成「向左镜像」——同一行往左取像素，横向纹理延续自然，
+       笔画也不会被拉长。判定很简单：框顶上 4 行里白像素是否成规模。 */
+    let whiteAbove = 0, totAbove = 0;
+    for (let y = Math.max(0, y0 - 4); y < y0; y++) {
+      for (let x = 0; x < bw; x++) {
+        const i = (y * W + x0 + x) * 4;
+        const l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+        totAbove++;
+        if (l > 190) whiteAbove++;
+      }
+    }
+    const hFill = x0 >= bw + 2 && totAbove > 0 && whiteAbove / totAbove > 0.05;
+    if (hFill) {
+      for (let y = y0; y <= y1; y++) {
+        const base = y * W;
+        for (let x = 0; x < bw; x++) {
+          const sx = Math.max(0, x0 - 1 - x);
+          const di = (base + x0 + x) * 4, si = (base + sx) * 4;
+          px[di] = px[si]; px[di + 1] = px[si + 1]; px[di + 2] = px[si + 2]; px[di + 3] = px[si + 3];
+        }
+      }
+      /* 只羽化贴源那一侧（左），右侧顶到图片边缘不动，顶部不混（混了会把笔画带回来） */
+      const feX2 = Math.max(4, Math.min(Math.round(bw * 0.10), Math.round(bw * 0.5)));
+      for (let x = 0; x < feX2; x++) {
+        const a = (x + 1) / (feX2 + 1);
+        for (let y = 0; y < bh; y++) {
+          const di = ((y0 + y) * W + x0 + x) * 4, oi = (y * bw + x) * 4;
+          px[di] = Math.round(px[di] * a + orig[oi] * (1 - a));
+          px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
+          px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
+        }
+      }
+      killWhiteGhost(px, W, H, x0, y0, x1, y1);
+      return { marked: bw * bh, box: { x0, y0, x1, y1 } };
     }
     for (let y = y0; y <= y1; y++) {
       const sy = Math.max(0, 2 * y0 - 1 - y);
@@ -522,6 +590,11 @@ export function repairBox(px, W, H, box) {
         px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
       }
     }
+    killWhiteGhost(px, W, H, x0, y0, x1, y1);
+    /* 眼睛 logo 的圆环笔画很细，常落在框左侧外面一点，留半圈白弧；
+       这里把左边 5.5%W 一起做一次「去白」，只按列中值压掉白像素，画面其余不动。 */
+    const gx0 = Math.max(0, x0 - Math.round(W * 0.055));
+    killWhiteGhost(px, W, H, gx0, y0, x0 > gx0 ? x0 - 1 : x0, y1);
     return { marked: bw * bh, box: { x0, y0, x1, y1 } };
   }
 
