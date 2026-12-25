@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-18';
+export const BUILD = 'wm-20261225-45';
 
 export const config = { api: { bodyParser: false } };
 
@@ -259,13 +259,77 @@ export function detectWatermark(px, W, H, opts) {
   const FX0 = Math.floor(W * 0.30), FX1 = Math.floor(W * 0.70);
   const FY0 = Math.floor(H * 0.885), FY1 = H - 1;
   if (o.force) {
-    /* 微博图床的图并不总是带水印（明星/官号发的原片就是干净的）。
-       水印是白色字，所以先看这条带里到底有没有「近白像素」：
-       红毯、黑幕布、纯色场景几乎没有 → 直接放过，别把好图翻出一片倒影。
-       有白字（或大面积白背景）才换——白背景换掉也无痕迹。 */
+    /* ── 微博水印的实际结构（实测：1080 宽图上高约 14~16px，宽 240~280px）──
+       它是一条**很扁的白色横串**：左边是微博眼睛 logo，右边是 "@昵称"。
+       位置只有两种：图集照在底部居中，单图/长文/视频封面右端贴着右边距。
+       以前按「固定横框 + 固定框顶」去盖，框高 11%H（220px）而水印只有 16px，
+       多擦的那 200px 全是画面 —— 木地板、草地、织物被镜像出一条重复，白纸上把正文翻一份。
+       改法：只在最底下这一段里找「白像素挤成一横排」的那几行，用它自己的位置和宽度定框。 */
+    const scanTop = Math.floor(H * 0.88);
+    const stepX = 2;
+    const rowCnt = new Int32Array(H);
+    const rowMinX = new Int32Array(H).fill(W), rowMaxX = new Int32Array(H).fill(-1);
+    for (let y = scanTop; y < H; y++) {
+      let c = 0, mnx = W, mxx = -1;
+      for (let x = 0; x < W; x += stepX) {
+        const i = (y * W + x) * 4;
+        const r = px[i], g = px[i + 1], b = px[i + 2];
+        const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        if (mx > 190 && mx - mn < 46) { c++; if (x < mnx) mnx = x; if (x > mxx) mxx = x; }
+      }
+      rowCnt[y] = c; rowMinX[y] = mnx; rowMaxX[y] = mxx;
+    }
+    const rowNeed = Math.max(2, Math.round(W * 0.004));
+    // 连续白行段
+    const segs = [];
+    let cur = -1;
+    for (let y = scanTop; y < H; y++) {
+      if (rowCnt[y] >= rowNeed) { if (cur < 0) cur = y; }
+      else if (cur >= 0) { segs.push([cur, y - 1]); cur = -1; }
+    }
+    if (cur >= 0) segs.push([cur, H - 1]);
+    if (o.dbg) o.dbg.push({ forced: true, segs: segs.map(([a2, b2]) => [a2, b2, b2 - a2 + 1]) });
+    // 从最底下往上找第一段合格的
+    for (let si = segs.length - 1; si >= 0; si--) {
+      const [ty0, ty1] = segs[si];
+      const sh = ty1 - ty0 + 1;
+      if (sh < 2 || sh > H * 0.12) continue;          // 太高 = 白色背景块，不是字
+      if (H - 1 - ty1 > H * 0.15) continue;           // 离底太远 = 不是水印
+      let mnx = W, mxx = -1, area = 0;
+      for (let y = ty0; y <= ty1; y++) {
+        if (rowMaxX[y] < 0) continue;
+        if (rowMinX[y] < mnx) mnx = rowMinX[y];
+        if (rowMaxX[y] > mxx) mxx = rowMaxX[y];
+        area += rowCnt[y];
+      }
+      if (mxx < 0) continue;
+      const sw = mxx - mnx;
+      if (sw < W * 0.04 || sw > W * 0.80) continue;   // 太窄/横跨整幅都不是水印
+      const dens = area / (((ty1 - ty0 + 1) * (sw / stepX + 1)) || 1);
+      if (dens < 0.006) continue;
+      /* 高置信紧凑框：段高正好是一个字号、横向只跨一小截、紧贴底边、笔画密度够。
+         命中就用它——框只有 20px 高，镜像修补完全看不出痕迹，且能覆盖任意长度/任意对齐的水印串。
+         不命中才退回下面那套固定框（它覆盖不全，但至少不会漏掉老案例）。 */
+      const conf = sh >= H * 0.005 && sh <= H * 0.032 && sw >= W * 0.12 && sw <= W * 0.62
+        && dens > 0.02 && (H - 1 - ty1) <= H * 0.05;
+      const padX = Math.max(4, Math.round(W * 0.008));
+      const padY = Math.max(3, Math.round(H * 0.003));
+      const box = {
+        x0: Math.max(0, mnx - padX), x1: Math.min(W - 1, mxx + padX),
+        y0: Math.max(0, ty0 - padY), y1: Math.min(H - 1, ty1 + padY),
+        score: 99, n: 99,
+        mode: mxx > W * 0.72 ? 'forced-corner' : 'forced-band',
+      };
+      if (o.dbg) o.dbg[0].box = [box.x0, box.y0, box.x1, box.y1, +dens.toFixed(3), conf];
+      if (conf) return [box];
+    }
+
+    /* ── 低置信兜底：沿用固定框 ──
+       来源已知是微博图床的图，绝大多数都压了那条水印；先看底部带里有没有近白像素，
+       红毯/黑幕布这类几乎没有就直接放过，有才换。位置按白像素重心分居中 / 右下角两种。 */
     let wp = 0, wn = 0, sx = 0;
-    const wy = Math.max(1, Math.round(H * 0.0015));
-    for (let y = FY0; y < FY1; y += wy) {
+    for (let y = FY0; y < FY1; y += 2) {
       for (let x = 0; x < W; x += 4) {
         const i = (y * W + x) * 4;
         const r = px[i], g = px[i + 1], b = px[i + 2];
@@ -277,19 +341,10 @@ export function detectWatermark(px, W, H, opts) {
     }
     const wpRatio = wn ? wp / wn : 0;
     const cxw = wp ? sx / wp / W : 0.5;
-    if (o.dbg) o.dbg.push({ forced: true, wp: +wpRatio.toFixed(4), cx: +cxw.toFixed(3) });
+    if (o.dbg) o.dbg.push({ fallback: true, wp: +wpRatio.toFixed(4), cx: +cxw.toFixed(3) });
     if (wpRatio < 0.003) return [];
-
-    const BY0 = Math.floor(H * 0.885);
-
-    /* 微博水印有两个常见位置：图集照在底部正中；转载的海报/长图在右下角。
-       按白像素的横向重心分开处理——右下角那种如果套居中框，会把画面中间的
-       主体（图表、logo、人脸）一起翻掉，而真正的角标水印反而漏在框外。 */
-    if (cxw > 0.70) {
-      const rx0 = Math.floor(W * 0.82), ry0 = BY0;
-      return [{ x0: rx0, y0: ry0, x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-corner' }];
-    }
-    return [{ x0: FX0, y0: BY0, x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' }];
+    if (cxw > 0.70) return [{ x0: Math.floor(W * 0.82), y0: FY0, x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-corner' }];
+    return [{ x0: FX0, y0: FY0, x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' }];
   }
 
   const ds = Math.max(1, Math.ceil(Math.sqrt((bw * bh) / 1.2e6)));
