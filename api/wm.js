@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-7';
+export const BUILD = 'wm-20261225-8';
 
 export const config = { api: { bodyParser: false } };
 
@@ -336,12 +336,30 @@ export function repairBox(px, W, H, box) {
         px[di] = px[si]; px[di + 1] = px[si + 1]; px[di + 2] = px[si + 2]; px[di + 3] = px[si + 3];
       }
     }
-    /* 上沿 4px 羽化，接缝不硬 */
+    /* 上沿羽化（接缝不硬） */
     const fe = Math.min(5, bh);
     for (let i = 0; i < fe; i++) {
       const y = y0 + i, a = (i + 1) / (fe + 1);
       for (let x = 0; x < bw; x++) {
         const di = (y * W + x0 + x) * 4, oi = ((y - y0) * bw + x) * 4;
+        px[di] = Math.round(px[di] * a + orig[oi] * (1 - a));
+        px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
+        px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
+      }
+    }
+    /* 左右边缘羽化：框的左右两侧本来就是干净画面，混回去把竖直接缝化掉 */
+    const feX = Math.max(2, Math.min(8, Math.round(bw * 0.04)));
+    for (let x = 0; x < feX; x++) {
+      const a = (x + 1) / (feX + 1);
+      for (let y = fe - 0; y < bh; y++) {
+        const di = ((y0 + y) * W + x0 + x) * 4, oi = (y * bw + x) * 4;
+        px[di] = Math.round(px[di] * a + orig[oi] * (1 - a));
+        px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
+        px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
+      }
+      const xr = bw - 1 - x;
+      for (let y = fe - 0; y < bh; y++) {
+        const di = ((y0 + y) * W + x0 + xr) * 4, oi = (y * bw + xr) * 4;
         px[di] = Math.round(px[di] * a + orig[oi] * (1 - a));
         px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
         px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
