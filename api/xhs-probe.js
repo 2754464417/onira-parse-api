@@ -83,6 +83,19 @@ export default async function handler(req, res) {
       }
     }
     out.originKey = (note.video && note.video.consumer && note.video.consumer.originVideoKey) || '';
+    // 页面里出现的所有 mp4 直链（og:video / JSON-LD / 其它内联字段都可能藏着无角标档）
+    const all = html.match(/https?:\/\/[a-z0-9.-]*xhscdn\.com[^"'\\\s]*?\.mp4[^"'\\\s]*/gi) || [];
+    const seen = {};
+    out.allMp4 = [];
+    for (const u of all) {
+      const st = (u.match(/_(\d{3})\.mp4/) || [])[1] || '?';
+      const key = st + '|' + (u.match(/\/stream\/(?:[\d/]+)\//) || [''])[0];
+      if (seen[key]) continue;
+      seen[key] = 1;
+      out.allMp4.push({ stream: st, url: u.slice(0, 170) });
+    }
+    const og = html.match(/<meta[^>]+(?:og:video|og:video:url)[^>]*content="([^"]+)"/i);
+    out.ogVideo = og ? og[1].slice(0, 170) : '';
     res.status(200).json(out);
   } catch (e) {
     res.status(200).json({ ok: false, error: String((e && e.message) || e) });
