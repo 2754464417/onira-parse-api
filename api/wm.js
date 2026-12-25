@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-13';
+export const BUILD = 'wm-20261225-14';
 
 export const config = { api: { bodyParser: false } };
 
@@ -252,9 +252,15 @@ export function detectWatermark(px, W, H, opts) {
   /* 微博图床的图 = 官方一定压了这一条水印，不必再判断有没有字，直接换掉。
      碎石路/针织纹理这类强纹理背景，任何「有没有字」的判据都会被纹理淹没，
      所以来源已知时以来源为准（force），来源未知时才走下面的统计判断。 */
+  /* 微博图床的图 = 官方一定压了这一条水印。位置固定在底部正中、高约 3%H，
+     宽度按原图像素贴（3024 宽的原图横跨 44%，8000 宽的图缩到 2000 后只横跨 14%），
+     各种「自动量宽度」的判据在碎石/针织/浅色路面这类强纹理背景上都不稳定，
+     所以直接锁定「覆盖所有已知宽度的那条」：横向 30%~70%，纵向 92%~底。 */
+  const FX0 = Math.floor(W * 0.30), FX1 = Math.floor(W * 0.70);
+  const FY0 = Math.floor(H * 0.920), FY1 = H - 1;
   if (o.force) {
-    if (o.dbg) o.dbg.push({ fixed: true, forced: true });
-    return [{ x0, y0, x1, y1, score: 99, n: 99, mode: 'forced-band' }];
+    if (o.dbg) o.dbg.push({ forced: true, box: [FX0, FY0, FX1, FY1] });
+    return [{ x0: FX0, y0: FY0, x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' }];
   }
 
   const ds = Math.max(1, Math.ceil(Math.sqrt((bw * bh) / 1.2e6)));
@@ -322,7 +328,7 @@ export function repairBox(px, W, H, box) {
       }
     }
     /* 上沿羽化（接缝不硬） */
-    const fe = Math.min(5, bh);
+    const fe = Math.min(Math.max(6, Math.round(bh * 0.34)), bh);
     for (let i = 0; i < fe; i++) {
       const y = y0 + i, a = (i + 1) / (fe + 1);
       for (let x = 0; x < bw; x++) {
@@ -333,7 +339,7 @@ export function repairBox(px, W, H, box) {
       }
     }
     /* 左右边缘羽化：框的左右两侧本来就是干净画面，混回去把竖直接缝化掉 */
-    const feX = Math.max(2, Math.min(8, Math.round(bw * 0.04)));
+    const feX = Math.max(4, Math.min(Math.round(bw * 0.10), Math.round(bw * 0.5)));
     for (let x = 0; x < feX; x++) {
       const a = (x + 1) / (feX + 1);
       for (let y = fe - 0; y < bh; y++) {
