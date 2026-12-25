@@ -29,7 +29,41 @@ function privateHost(h) {
 }
 
 /* 与前端 wmRepairDraw 逐行等价：只动底部 9.8% 高度、右侧 90% 宽度那一块里的白色笔画像素 */
-export function repairJpeg(buf) {
+/* 面积平均缩放：缩小时比最近邻干净，纯 JS 几十毫秒级 */
+function scaleBox(px, W, H, maxW) {
+  const k = W / maxW;
+  const ow = Math.max(1, Math.round(maxW));
+  const oh = Math.max(1, Math.round(H / k));
+  const out = new Uint8Array(ow * oh * 4);
+  for (let y = 0; y < oh; y++) {
+    const y0 = Math.floor(y * k), y1 = Math.min(H, Math.max(y0 + 1, Math.floor((y + 1) * k)));
+    for (let x = 0; x < ow; x++) {
+      const x0 = Math.floor(x * k), x1 = Math.min(W, Math.max(x0 + 1, Math.floor((x + 1) * k)));
+      let r = 0, g = 0, b = 0, a = 0, n = 0;
+      for (let yy = y0; yy < y1; yy++) {
+        const row = yy * W * 4;
+        for (let xx = x0; xx < x1; xx++) {
+          const i = row + xx * 4;
+          r += px[i]; g += px[i + 1]; b += px[i + 2]; a += px[i + 3]; n++;
+        }
+      }
+      const o = (y * ow + x) * 4;
+      out[o] = r / n; out[o + 1] = g / n; out[o + 2] = b / n; out[o + 3] = a / n;
+    }
+  }
+  return { data: out, width: ow, height: oh };
+}
+
+/* 没有水印可修时也要能瘦身：只解码 + 缩放 + 重编码 */
+export function scaleJpeg(buf, maxW) {
+  const raw = jpeg.decode(buf, { useTArray: true, maxMemoryUsageInMB: 1024 });
+  if (!raw || !raw.width || raw.width <= maxW) return null;
+  const s = scaleBox(raw.data, raw.width, raw.height, maxW);
+  const out = jpeg.encode({ data: Buffer.from(s.data.buffer, s.data.byteOffset, s.data.length), width: s.width, height: s.height }, 88);
+  return out.data;
+}
+
+export function repairJpeg(buf, maxW = 0) {
   const raw = jpeg.decode(buf, { useTArray: true, maxMemoryUsageInMB: 1024 });
   const W = raw.width, H = raw.height, px = raw.data;
   if (!W || !H || !px) throw new Error('decode failed');
@@ -184,8 +218,13 @@ export function repairJpeg(buf) {
     px.set(area.subarray(y * bw * 4, y * bw * 4 + bw * 4), dst);
   }
 
-  const out = jpeg.encode({ data: Buffer.from(px.buffer, px.byteOffset, px.length), width: W, height: H }, 92);
-  return { buf: out.data, stats: { marked: markedCount, w: W, h: H } };
+  let bufOut = px, ow = W, oh = H;
+  if (maxW > 0 && W > maxW) {
+    const scaled = scaleBox(px, W, H, maxW);
+    bufOut = scaled.data; ow = scaled.width; oh = scaled.height;
+  }
+  const out = jpeg.encode({ data: Buffer.from(bufOut.buffer, bufOut.byteOffset, bufOut.length), width: ow, height: oh }, ow < W ? 88 : 92);
+  return { buf: out.data, stats: { marked: markedCount, w: ow, h: oh, srcW: W } };
 }
 
 export default async function handler(req, res) {
@@ -224,15 +263,20 @@ export default async function handler(req, res) {
     return res.status(200).end(body);
   }
 
+  const wantW = Math.max(0, Math.min(2400, Number(q.w || 0) || 0));
   let out = null, stats = null;
   try {
     const t = Date.now();
-    const r = repairJpeg(body);
+    const r = repairJpeg(body, wantW);
     stats = Object.assign({ decodeMs: t - Date.now() }, r.stats);
     out = r.buf;
   } catch (e) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     return res.status(500).json({ ok: false, error: '修补失败：' + ((e && e.message) || e) });
+  }
+
+  if (!out && wantW > 0) {
+    try { const sc = scaleJpeg(body, wantW); if (sc) out = sc; } catch (e) { /* 缩放失败就发原图 */ }
   }
 
   res.setHeader('Content-Type', 'image/jpeg');
