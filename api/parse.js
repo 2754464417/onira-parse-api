@@ -1,4 +1,5 @@
 import { parseAny } from '../lib/parsers.js';
+import { biliAuth } from '../lib/bili.js';
 
 /* 统一输出口径：不管哪个平台、走哪条通道，字段一样齐 ——
    platform/platformName/type/duration/qualities(至少一档)/images 全部有值，前端只需一套渲染 */
@@ -25,6 +26,12 @@ export default async function handler(req, res) {
 
   const q = req.query || {};
   const b = req.body || {};
+  /* B站 登录态校验：只回账号与上限，不回 Cookie 本身 */
+  if (String(q.biliProbe || b.biliProbe || '') === '1') {
+    const ck = String(req.headers['x-onira-bili'] || q.biliCookie || b.biliCookie || '');
+    return res.status(200).json(await biliAuth(ck));
+  }
+
   const raw = q.url || q.text || b.url || b.text || '';
   if (!raw) return res.status(400).json({ ok: false, error: '传 url：链接 / 整段分享文案 / 作品 ID' });
 
@@ -32,7 +39,8 @@ export default async function handler(req, res) {
   try {
     const data = await parseAny(String(raw), {
       biliRelay: process.env.BILI_RELAY || '',
-      xhsCookie: process.env.XHS_COOKIE || ''
+      xhsCookie: process.env.XHS_COOKIE || '',
+      biliCookie: String(req.headers['x-onira-bili'] || q.biliCookie || b.biliCookie || '')
     });
     return res.status(200).json({ ok: true, data: normalizeResult(data), meta: { ms: Date.now() - t0, exit: 'self' } });
   } catch (e) {
