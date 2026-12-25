@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-15';
+export const BUILD = 'wm-20261225-16';
 
 export const config = { api: { bodyParser: false } };
 
@@ -259,7 +259,25 @@ export function detectWatermark(px, W, H, opts) {
   const FX0 = Math.floor(W * 0.30), FX1 = Math.floor(W * 0.70);
   const FY0 = Math.floor(H * 0.925), FY1 = H - 1;
   if (o.force) {
-    if (o.dbg) o.dbg.push({ forced: true, box: [FX0, FY0, FX1, FY1] });
+    /* 微博图床的图并不总是带水印（明星/官号发的原片就是干净的）。
+       水印是白色字，所以先看这条带里到底有没有「近白像素」：
+       红毯、黑幕布、纯色场景几乎没有 → 直接放过，别把好图翻出一片倒影。
+       有白字（或大面积白背景）才换——白背景换掉也无痕迹。 */
+    let wp = 0, wn = 0;
+    const wy = Math.max(1, Math.round(H * 0.02));
+    for (let y = FY0; y < FY1; y += wy) {
+      for (let x = 0; x < W; x += 4) {
+        const i = (y * W + x) * 4;
+        const r = px[i], g = px[i + 1], b = px[i + 2];
+        const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        wn++;
+        if (mx > 196 && mx - mn < 40) wp++;
+      }
+    }
+    const wpRatio = wn ? wp / wn : 0;
+    if (o.dbg) o.dbg.push({ forced: true, wp: +wpRatio.toFixed(4), box: [FX0, FY0, FX1, FY1] });
+    if (wpRatio < 0.004) return [];
     return [{ x0: FX0, y0: FY0, x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' }];
   }
 
