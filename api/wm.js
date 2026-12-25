@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-45';
+export const BUILD = 'wm-20261226-46';
 
 export const config = { api: { bodyParser: false } };
 
@@ -259,6 +259,12 @@ export function detectWatermark(px, W, H, opts) {
   const FX0 = Math.floor(W * 0.30), FX1 = Math.floor(W * 0.70);
   const FY0 = Math.floor(H * 0.885), FY1 = H - 1;
   if (o.force) {
+    /* 右下角角标优先：命中就用「只擦笔画」的遮罩修补，画面其余部分零改动 */
+    const cb = detectBand(px, W, H, 0.68, true) || detectBand(px, W, H, 0.0, false);
+    if (cb) {
+      if (o.dbg) o.dbg.push({ [cb.mode]: [cb.x0, cb.y0, cb.x1, cb.y1] });
+      return [cb];
+    }
     /* ── 微博水印的实际结构（实测：1080 宽图上高约 14~16px，宽 240~280px）──
        它是一条**很扁的白色横串**：左边是微博眼睛 logo，右边是 "@昵称"。
        位置只有两种：图集照在底部居中，单图/长文/视频封面右端贴着右边距。
@@ -325,9 +331,10 @@ export function detectWatermark(px, W, H, opts) {
       if (conf) return [box];
     }
 
-    /* ── 低置信兜底：沿用固定框 ──
-       来源已知是微博图床的图，绝大多数都压了那条水印；先看底部带里有没有近白像素，
-       红毯/黑幕布这类几乎没有就直接放过，有才换。位置按白像素重心分居中 / 右下角两种。 */
+    /* ── 低置信兜底：仍然要「薄」，只是不再靠逐行统计找位置 ──
+       以前这里盖的是「底下 11.5%H 的大块」，白衬衫、地面这类画面会被镜像出一条重复，
+       比水印本身还显眼。现在改成：位置贴着底边、厚度按水印真实字号（≈0.030W）算，
+       横向按白像素重心二分「右下角角标」和「底部居中」两种摆法。 */
     let wp = 0, wn = 0, sx = 0;
     for (let y = FY0; y < FY1; y += 2) {
       for (let x = 0; x < W; x += 4) {
@@ -343,8 +350,18 @@ export function detectWatermark(px, W, H, opts) {
     const cxw = wp ? sx / wp / W : 0.5;
     if (o.dbg) o.dbg.push({ fallback: true, wp: +wpRatio.toFixed(4), cx: +cxw.toFixed(3) });
     if (wpRatio < 0.003) return [];
-    if (cxw > 0.70) return [{ x0: Math.floor(W * 0.82), y0: FY0, x1: W - 1, y1: H - 1, score: 99, n: 99, mode: 'forced-corner' }];
-    return [{ x0: FX0, y0: FY0, x1: FX1, y1: FY1, score: 99, n: 99, mode: 'forced-band' }];
+    const thick = Math.max(18, Math.round(W * 0.030));
+    const yb = H - 1 - Math.round(H * 0.004);
+    const yt = Math.max(0, yb - thick);
+    if (cxw > 0.62) {
+      return [{ x0: Math.max(0, Math.round(W - 1 - W * 0.24)), y0: yt, x1: W - 1, y1: yb, score: 99, n: 99, mode: 'corner-band' }];
+    }
+    /* 居中那条：宽度按「能盖住任意昵称长度」取 0.26~0.74W，厚度仍是薄薄一条，
+       重心只用来在两种摆法之间二选一，不用来定宽 —— 昵称长短不一，按重心算宽度会漏掉尾巴。 */
+    return [{
+      x0: Math.round(W * 0.26), y0: yt, x1: Math.round(W * 0.74), y1: yb,
+      score: 99, n: 99, mode: 'center-band',
+    }];
   }
 
   const ds = Math.max(1, Math.ceil(Math.sqrt((bw * bh) / 1.2e6)));
@@ -384,6 +401,69 @@ export function detectWatermark(px, W, H, opts) {
   if (lift < 1.30) return [];
 
   return [{ x0, y0, x1, y1, score: best * 10, n: Math.round(lift * 10), mode: 'text-band' }];
+}
+
+/* ── 右下角角标水印（图集照常见）────────────────────────────────────────
+   实测：微博把「眼睛 logo + @昵称」压在**右下角**，右边距≈0.01~0.02W、
+   离底≈0.005~0.018H，横跨约 0.15W、高约 0.024W（随图片宽度等比缩放）。
+   以前的检测只在全幅底部找「白像素挤成一横排」，被碎石路/白衬衫/阳光草地这类
+   亮纹理淹没，于是把框落在画面中央（水印没擦掉、还把地面镜像出一条重复）。
+   这里改成：只在右下角的窗口里找「垂直梯度最密的那一条细带」——
+   文字是一排锐利笔画，上下各一行都很平；纹理则是均匀铺开，进不了这个窗口的各项约束。 */
+function detectBand(px, W, H, winRatio, corner) {
+  const wx0 = Math.floor(W * (winRatio == null ? 0.68 : winRatio));
+  const wy0 = Math.max(0, H - 1 - Math.floor(H * 0.09));
+  if (W - wx0 < 40 || H - wy0 < 12) return null;
+  const rows = H - wy0;
+  const prof = new Float64Array(rows);
+  for (let y = wy0 + 1; y < H; y++) {
+    let s = 0, n = 0;
+    for (let x = wx0; x < W; x += 2) {
+      const i = (y * W + x) * 4, j = ((y - 1) * W + x) * 4;
+      const l1 = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+      const l0 = 0.299 * px[j] + 0.587 * px[j + 1] + 0.114 * px[j + 2];
+      s += Math.abs(l1 - l0); n++;
+    }
+    prof[y - wy0] = n ? s / n : 0;
+  }
+  const k = Math.max(3, Math.round(W * 0.024));
+  let bestV = -1, bestS = -1;
+  for (let s0 = 1; s0 + k <= rows; s0++) {
+    let sum = 0;
+    for (let q = 0; q < k; q++) sum += prof[s0 + q];
+    const v = sum / k;
+    if (v > bestV) { bestV = v; bestS = s0; }
+  }
+  if (bestS < 0 || bestV < 1.2) return null;            // 整片太平 = 没有字
+  const by0 = wy0 + bestS;
+  const by1 = Math.min(H - 1, by0 + k - 1);
+  const sh = by1 - by0 + 1;
+  if (sh > H * 0.06) return null;
+  if (H - 1 - by1 > H * 0.035) return null;             // 必须贴着底边
+  const cols = new Int32Array(W - wx0);
+  for (let y = by0; y <= by1; y++) {
+    const base = y * W;
+    for (let x = wx0; x < W; x++) {
+      const i = (base + x) * 4;
+      const r = px[i], g = px[i + 1], b = px[i + 2];
+      const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      if (mx >= 222 && mx - mn <= 34) cols[x - wx0]++;
+    }
+  }
+  const th = Math.max(2, Math.round(k * 0.12));
+  let cx0 = -1, cx1 = -1;
+  for (let i = 0; i < cols.length; i++) if (cols[i] >= th) { if (cx0 < 0) cx0 = i; cx1 = i; }
+  if (cx0 < 0) return null;
+  const ax0 = wx0 + cx0, ax1 = wx0 + cx1;
+  const sw = ax1 - ax0 + 1;
+  if (sw < W * 0.05 || (corner ? sw > W * 0.36 : sw > W * 0.55)) return null;
+  if (corner && W - 1 - ax1 > W * 0.05) return null;    // 角标必须贴着右边
+  /* 横框一路放到右边：昵称尾巴常有一条「—」细横线，宽度只有 1 个像素列，
+     按列计数会被漏掉，留一条白杠在角上。直接吃到右边缘，补齐这一截。 */
+  return corner
+    ? { x0: ax0, y0: by0, x1: W - 1, y1: by1, score: 99, n: 99, mode: 'corner-band' }
+    : { x0: ax0, y0: by0, x1: ax1, y1: by1, score: 99, n: 99, mode: 'center-band' };
 }
 
 export function repairBox(px, W, H, box) {
@@ -433,6 +513,8 @@ export function repairBox(px, W, H, box) {
         px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
       }
       const xr = bw - 1 - x;
+      /* 角标水印一路顶到右边缘：右边这条羽化会把原图的白字混回来（实测留一条白杠），跳过它 */
+      if (box.noFeatherRight) continue;
       for (let y = fe - 0; y < bh; y++) {
         const di = ((y0 + y) * W + x0 + xr) * 4, oi = (y * bw + xr) * 4;
         px[di] = Math.round(px[di] * a + orig[oi] * (1 - a));
@@ -704,7 +786,19 @@ export async function repairImage(buf, maxW = 0, opts = {}) {
   let marked = 0;
   const done = [];
   for (const b of boxes) {
-    const r = repairBox(px, W, H, b);
+    /* 角标框要按「字+光晕」再放宽一圈，再交给镜像修补：
+       实测水印笔画外侧还有 6~10px 半透明白边，只按笔画框会留一圈白影子。 */
+    const bb = (b.mode === 'corner-band' || b.mode === 'center-band')
+      ? {
+          ...b,
+          noFeatherRight: b.mode === 'corner-band',
+          x0: Math.max(0, b.x0 - Math.round(W * 0.022)),
+          x1: Math.min(W - 1, b.x1 + Math.round(W * 0.022)),
+          y0: Math.max(0, b.y0 - Math.round(H * 0.014)),
+          y1: Math.min(H - 1, b.y1 + Math.round(H * 0.014)),
+        }
+      : b;
+    const r = repairBox(px, W, H, bb);
     marked += r.marked || 0;
     if (r.marked) done.push({ box: r.box, mode: b.mode });
   }
