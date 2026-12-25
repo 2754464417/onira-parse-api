@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-26';
+export const BUILD = 'wm-20261225-28';
 
 export const config = { api: { bodyParser: false } };
 
@@ -302,8 +302,10 @@ export function detectWatermark(px, W, H, opts) {
     /* 白底/浅底（白墙、白纸、白衣服）里没有「白字更亮」这回事，峰值行会被背景带跑，
        这种直接按微博一贯的贴底位置取 0.94H；只有深色背景上白字够亮时，才用峰值行往上留 2%。 */
     const topOf = (t, wpv) => {
-      if (wpv > 0.15 || t < 0) return Math.floor(H * 0.94);
-      return Math.min(Math.floor(H * 0.955), Math.max(Math.floor(H * 0.85), t - Math.round(H * 0.02)));
+      if (wpv > 0.15 || t < 0) return Math.floor(H * 0.92);
+      /* 峰值行只是字最密的那一行，水印整条比它高得多：往上留 5%H 才盖得住整串字，
+         留 2% 会只剩下半截、上半截被镜像翻回去，看起来像「没去掉」。 */
+      return Math.min(Math.floor(H * 0.95), Math.max(Math.floor(H * 0.85), t - Math.round(H * 0.05)));
     };
     const boxes = [];
     if (wpl > 0.5 && wpr > 0.5) {
@@ -393,7 +395,7 @@ export function repairBox(px, W, H, box) {
       }
     }
     /* 左右边缘羽化：框的左右两侧本来就是干净画面，混回去把竖直接缝化掉 */
-    const feX = Math.max(4, Math.min(Math.round(bw * 0.10), Math.round(bw * 0.5)));
+    const feX = (box.mode === 'forced-corner' || box.mode === 'forced-wide') ? 0 : Math.max(4, Math.min(Math.round(bw * 0.10), Math.round(bw * 0.5)));
     for (let x = 0; x < feX; x++) {
       const a = (x + 1) / (feX + 1);
       for (let y = fe - 0; y < bh; y++) {
@@ -402,13 +404,8 @@ export function repairBox(px, W, H, box) {
         px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
         px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
       }
-      const xr = bw - 1 - x;
-      for (let y = fe - 0; y < bh; y++) {
-        const di = ((y0 + y) * W + x0 + xr) * 4, oi = (y * bw + xr) * 4;
-        px[di] = Math.round(px[di] * a + orig[oi] * (1 - a));
-        px[di + 1] = Math.round(px[di + 1] * a + orig[oi + 1] * (1 - a));
-        px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
-      }
+      /* 右侧不羽化：右对齐水印的右端就贴着右边距，把 orig（含水印）混回去等于把最后一个字原样贴回画面，
+         实测「@一杯茶颜坐一天」的「天」一直糊在右下角就是这个原因。贴边处本来也没有接缝要化。 */
     }
     return { marked: bw * bh, box: { x0, y0, x1, y1 } };
   }
