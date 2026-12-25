@@ -53,6 +53,20 @@ export function repairJpeg(buf) {
     lum[p] = 0.299 * area[i] + 0.587 * area[i + 1] + 0.114 * area[i + 2];
   }
 
+  /* 强特征门限：微博水印一定带一块红色「微博」标识。这块区域里根本没有红块，
+     就说明它是画面内容（白字标题、赞助商 logo），一律原样不动 —— 宁可漏修也不能糊内容。 */
+  let redCnt = 0;
+  for (let y = 0; y < bh; y++) {
+    for (let x = 0; x < bw; x++) {
+      const o = (y * bw + x) * 4;
+      const r = area[o], g = area[o + 1], b = area[o + 2];
+      if (r > 170 && g < 90 && b < 90 && r - g > 90) redCnt++;
+    }
+  }
+  if (redCnt < 25 || redCnt > n * 0.06) {
+    return { buf: null, stats: { marked: 0, skip: 'no-wm-red', red: redCnt } };
+  }
+
   const mask = new Uint8Array(n);
   const R = 3;
   const nb = new Float32Array(8);
