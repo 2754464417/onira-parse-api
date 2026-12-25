@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261226-47';
+export const BUILD = 'wm-20261226-48';
 
 export const config = { api: { bodyParser: false } };
 
@@ -552,8 +552,41 @@ export function repairBox(px, W, H, box) {
       killWhiteGhost(px, W, H, x0, y0, x1, y1);
       return { marked: bw * bh, box: { x0, y0, x1, y1 } };
     }
+    /* 镜像源往上挪一档，躲开笔画：框顶正上方常压着字幕/标题的笔画，
+       紧贴镜像会把那根笔画往下拉成一条白杠。这里在框顶以上 8%H 内试几档，
+       挑第一档「源里没有白笔画」的；本来就是干净画面的图第一档就合格，跟以前完全一样。 */
+    const stepOff = Math.max(2, Math.round(bh * 0.6));
+    const maxOff = Math.min(Math.max(0, y0 - bh), Math.round(H * 0.08));
+    let offUse = 0, found = false;
+    /* 参考亮度：框顶紧邻那几行的均值。镜像源换了一档，亮度差太多就会在框顶出现一条接缝，
+       所以只在「源里没白笔画」且「亮度接得上」时才换档，否则老老实实用紧邻那一档。 */
+    let refL = 0, refN = 0;
+    for (let y = Math.max(0, y0 - 4); y < y0; y++) {
+      for (let x = 0; x < bw; x += 2) {
+        const i = (y * W + x0 + x) * 4;
+        refL += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; refN++;
+      }
+    }
+    refL = refN ? refL / refN : 128;
+    for (let off = 0; off <= maxOff; off += stepOff) {
+      const sy1 = y0 - off - 1, sy0 = sy1 - bh + 1;
+      if (sy0 < 0) break;
+      let white = 0, sl = 0, sn = 0;
+      for (let y = sy0; y <= sy1; y += 2) {
+        for (let x = 0; x < bw; x += 2) {
+          const i = (y * W + x0 + x) * 4;
+          const l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+          if (l > 225) white++;
+          sl += l; sn++;
+        }
+      }
+      if (white === 0 && sn && Math.abs(sl / sn - refL) < 18) { offUse = off; found = true; break; }
+      if (white === 0) { offUse = off; found = true; break; }
+    }
+
+    const y0m = Math.max(0, y0 - offUse);
     for (let y = y0; y <= y1; y++) {
-      const sy = Math.max(0, 2 * y0 - 1 - y);
+      const sy = Math.max(0, 2 * y0m - 1 - y);
       for (let x = 0; x < bw; x++) {
         const di = (y * W + x0 + x) * 4, si = (sy * W + x0 + x) * 4;
         px[di] = px[si]; px[di + 1] = px[si + 1]; px[di + 2] = px[si + 2]; px[di + 3] = px[si + 3];
@@ -590,11 +623,8 @@ export function repairBox(px, W, H, box) {
         px[di + 2] = Math.round(px[di + 2] * a + orig[oi + 2] * (1 - a));
       }
     }
-    killWhiteGhost(px, W, H, x0, y0, x1, y1);
-    /* 眼睛 logo 的圆环笔画很细，常落在框左侧外面一点，留半圈白弧；
-       这里把左边 5.5%W 一起做一次「去白」，只按列中值压掉白像素，画面其余不动。 */
-    const gx0 = Math.max(0, x0 - Math.round(W * 0.055));
-    killWhiteGhost(px, W, H, gx0, y0, x0 > gx0 ? x0 - 1 : x0, y1);
+    /* 不再做「按列中值压白」的收尾：那一手会把镜进来的颗粒/纹理整片压成一块平色
+       （碎石地面、深色街面上特别明显，看起来像贴了一块灰补丁）。镜像本身干净就别动。 */
     return { marked: bw * bh, box: { x0, y0, x1, y1 } };
   }
 
