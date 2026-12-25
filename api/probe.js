@@ -1,78 +1,66 @@
-/* 出口探针：只在部署环境里真发一次请求，用来判断"这个域名在 Vercel 出口能不能通"。
-   只允许媒体/平台域名，避免变成任意 URL 代理。 */
-const ALLOW = /(^|\.)(tiktokv\.com|tiktok\.com|tiktokcdn\.com|twimg\.com|twitter\.com|x\.com|ixigua\.com|ixiguavideo\.com|pipix\.com|acfun\.cn|haokan\.baidu\.com|youtube\.com|googlevideo\.com|ytimg\.com|instagram\.com|cdninstagram\.com|fbcdn\.net|facebook\.com|douyin\.com|kuaishou\.com|weibo\.com|weibo\.cn|xiaohongshu\.com|bilibili\.com|hdslb\.com)$/i;
+/* 临时排障口：验证 Vercel 出口对小红书笔记页的放行情况（预热 cookie / 多变体）。
+   跑完就删，不带任何业务逻辑。 */
+const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 
-
-/* 有些平台（TikTok App 接口）会返回 gzip 且不被运行时自动解压，这里手动解一次 */
-async function readBody(r) {
-  const buf = new Uint8Array(await r.arrayBuffer());
-  if (buf[0] === 0x1f && buf[1] === 0x8b) {
-    try {
-      const ds = new DecompressionStream('gzip');
-      const stream = new Blob([buf]).stream().pipeThrough(ds);
-      return await new Response(stream).text();
-    } catch (e) { /* 落到下面的 utf8 解码 */ }
-  }
-  return new TextDecoder('utf-8').decode(buf);
+async function grab(url, cookie) {
+  const hd = { 'User-Agent': UA, 'Accept-Language': 'zh-CN,zh;q=0.9', Accept: 'text/html,application/xhtml+xml,*/*;q=0.8', Referer: 'https://www.xiaohongshu.com/' };
+  if (cookie) hd.Cookie = cookie;
+  const r = await fetch(url, { headers: hd, redirect: 'follow', signal: AbortSignal.timeout(9000) });
+  const t = await r.text();
+  return { st: r.status, len: t.length, note: t.indexOf('noteId') >= 0 ? 1 : 0, sec: /\/404\/sec_|website-login/.test(r.url) ? 1 : 0, body: t };
 }
 
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Cache-Control', 'no-store');
-  const u = (req.query && (req.query.u || req.query.url)) || '';
-  if (!u) return res.status(400).json({ ok: false, error: '传 u=<要探测的地址>' });
-  let host = '';
-  try { host = new URL(u).hostname; } catch (e) { return res.status(400).json({ ok: false, error: 'bad url' }); }
-  if (!ALLOW.test(host)) return res.status(403).json({ ok: false, error: 'host not allowed: ' + host });
+  const id = String(req.query.id || '');
+  const tk = String(req.query.tk || '');
+  const out = { id, steps: [] };
+  if (!id) return res.status(400).json({ ok: false, error: 'need id' });
 
-  const t0 = Date.now();
+  let cookie = '';
   try {
-    const _ref = String(req.query.r || '');
-    const _hdr = { 'User-Agent': String(req.query.ua || UA), Accept: '*/*', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8', 'Accept-Encoding': 'gzip' };
-    if (_ref) _hdr.Referer = _ref;
-    const r = await fetch(u, {
-      headers: _hdr,
-      redirect: 'follow',
-      signal: AbortSignal.timeout(12000)
-    });
-    /* mode=json：按 JSON 解析（顺带让运行时自己解 gzip/br），只回字段名与截断样本，便于对着真实结构写解析器 */
-    if (String(req.query.mode || '') === 'json') {
-      let j = null, err = '';
-      try { j = JSON.parse(await readBody(r)); } catch (e) { err = String((e && e.message) || e); }
-      if (j && typeof j === 'object') {
-        const keys = Object.keys(j);
-        const probe = { keys, ms: Date.now() - t0, status: r.status };
-        if (Array.isArray(j.aweme_list) && j.aweme_list[0]) {
-          const a = j.aweme_list[0];
-          const v = a.video || {};
-          probe.aweme = {
-            aweme_id: a.aweme_id, desc: (a.desc || '').slice(0, 60),
-            author: (a.author || {}).unique_id || (a.author || {}).nickname,
-            duration: v.duration,
-            play: ((v.play_addr || {}).url_list || []).slice(0, 1),
-            download: ((v.download_addr || {}).url_list || []).slice(0, 1),
-            cover: (((v.cover || {}).url_list) || []).slice(0, 1),
-            ratio: v.ratio, wm: v.has_watermark,
-            stats: { digg: (a.statistics || {}).digg_count, comment: (a.statistics || {}).comment_count, share: (a.statistics || {}).share_count, play: (a.statistics || {}).play_count }
-          };
-        } else {
-          probe.sample = JSON.stringify(j).slice(0, 500);
-        }
-        return res.status(200).json(probe);
-      }
-      return res.status(200).json({ ok: false, status: r.status, jsonErr: err, ms: Date.now() - t0 });
-    }
-    const txt = await readBody(r).catch(() => '');
-    return res.status(200).json({
-      ok: r.ok, status: r.status, ms: Date.now() - t0,
-      finalUrl: (r.url || '').slice(0, 160),
-      ctype: r.headers.get('content-type') || '',
-      len: txt.length,
-      head: txt.slice(0, 260)
-    });
+    const h = await grab('https://www.xiaohongshu.com/', '');
+    const sc = typeof h.body === 'string' ? [] : [];
+    out.home = { st: h.st, len: h.len };
+    // 从 fetch response 拿 set-cookie：node18 用 headers.getSetCookie()
+    void sc;
   } catch (e) {
-    return res.status(200).json({ ok: false, status: 0, ms: Date.now() - t0, error: String((e && e.message) || e) });
+    out.home = { err: String(e.message).slice(0, 60) };
   }
+
+  // 单独取一次 set-cookie（上面 grab 只回了 text，这里再来一次拿头）
+  try {
+    const r0 = await fetch('https://www.xiaohongshu.com/', {
+      redirect: 'follow',
+      headers: { 'User-Agent': UA, 'Accept-Language': 'zh-CN,zh;q=0.9', Accept: 'text/html,*/*;q=0.8' },
+      signal: AbortSignal.timeout(9000)
+    });
+    let sc = [];
+    if (typeof r0.headers.getSetCookie === 'function') sc = r0.headers.getSetCookie();
+    else {
+      const raw = r0.headers.get('set-cookie') || '';
+      sc = raw ? raw.split(/,(?=[^;]+=)/) : [];
+    }
+    cookie = sc.map((x) => String(x).split(';')[0]).filter(Boolean).join('; ');
+    out.cookie = { n: sc.length, keys: sc.map((x) => String(x).split('=')[0]).slice(0, 10), len: cookie.length };
+    await r0.text().catch(() => {});
+  } catch (e) {
+    out.cookie = { err: String(e.message).slice(0, 60) };
+  }
+
+  const enc = encodeURIComponent(tk);
+  const urls = [
+    ['nocookie', `https://www.xiaohongshu.com/discovery/item/${id}?xsec_token=${enc}&xsec_source=app_share`, ''],
+    ['cookie', `https://www.xiaohongshu.com/discovery/item/${id}?xsec_token=${enc}&xsec_source=app_share`, cookie],
+    ['cookie-explore', `https://www.xiaohongshu.com/explore/${id}?xsec_token=${enc}&xsec_source=app_share`, cookie]
+  ];
+  for (const [tag, u, ck] of urls) {
+    try {
+      const g = await grab(u, ck);
+      out.steps.push({ tag, st: g.st, len: g.len, note: g.note, sec: g.sec });
+    } catch (e) {
+      out.steps.push({ tag, err: String(e.message).slice(0, 50) });
+    }
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(200).json({ ok: true, ...out });
 }
