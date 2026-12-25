@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261225-11';
+export const BUILD = 'wm-20261225-12';
 
 export const config = { api: { bodyParser: false } };
 
@@ -240,39 +240,60 @@ function scanBand(px, W, H, yTop, yBot, weight, dbg) {
 
 export function detectWatermark(px, W, H, opts) {
   const o = opts || {};
-  /* 微博水印是「固定在底部正中、横跨约 45% 宽的一条」的半透明白字。
-     浅色衣服上的半透明字，靠「比周围更亮」根本抓不住（对比不到 10 级），
-     所以这里不再猜框，直接锁定那一条，只回答一个问题：这一条里有没有字的笔画边缘？
-     有 → 整条换掉（干净、不留半个字）；没有 → 原样返回（不动好图）。 */
+  /* 微博水印固定是底部正中横跨约 45% 宽的一条半透明白字。
+     难点只在「这条里到底有没有字」：碎石路、草地、针织纹理的边缘比字还密，
+     光看整条边缘量必然误判。所以按「行」统计边缘，找最密的 12 行窗口：
+     文字是一整行笔画（局部密集），纹理是均匀铺开（各行差不多）。 */
   const x0 = Math.floor(W * 0.275), x1 = Math.floor(W * 0.725);
   const y0 = Math.floor(H * 0.915), y1 = H - 1;
   const bw = x1 - x0, bh = y1 - y0;
   if (bw < 80 || bh < 20) return [];
 
+  /* 微博图床的图 = 官方一定压了这一条水印，不必再判断有没有字，直接换掉。
+     碎石路/针织纹理这类强纹理背景，任何「有没有字」的判据都会被纹理淹没，
+     所以来源已知时以来源为准（force），来源未知时才走下面的统计判断。 */
+  if (o.force) {
+    if (o.dbg) o.dbg.push({ fixed: true, forced: true });
+    return [{ x0, y0, x1, y1, score: 99, n: 99, mode: 'forced-band' }];
+  }
+
   const ds = Math.max(1, Math.ceil(Math.sqrt((bw * bh) / 1.2e6)));
-  let edge = 0, tot = 0, strong = 0;
-  const step = ds;
-  for (let y = y0; y + 2 * step <= y1; y += step) {
-    for (let x = x0; x + 2 * step <= x1; x += step) {
-      const i = (y * W + x) * 4, ix = (y * W + x + 2 * step) * 4, iy = ((y + 2 * step) * W + x) * 4;
+  const NB = 26, NW = 12;
+  const rowE = new Float64Array(NB), rowT = new Float64Array(NB);
+  let tot = 0, edge = 0;
+  for (let y = y0; y + 2 * ds <= y1; y += ds) {
+    const bi = Math.min(NB - 1, Math.floor(((y - y0) * NB) / bh));
+    for (let x = x0; x + 2 * ds <= x1; x += ds) {
+      const i = (y * W + x) * 4, ix = (y * W + x + 2 * ds) * 4, iy = ((y + 2 * ds) * W + x) * 4;
       const l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
       const lx = 0.299 * px[ix] + 0.587 * px[ix + 1] + 0.114 * px[ix + 2];
       const ly = 0.299 * px[iy] + 0.587 * px[iy + 1] + 0.114 * px[iy + 2];
       const g = Math.abs(l - lx) + Math.abs(l - ly);
-      tot++;
-      if (g > 16) edge++;
-      if (g > 60) strong++;
+      tot++; rowT[bi]++;
+      if (g > 16) { edge++; rowE[bi]++; }
     }
   }
-  const edgeRatio = tot ? edge / tot : 0;
-  const strongRatio = tot ? strong / tot : 0;
-  if (o.dbg) o.dbg.push({ fixed: true, edgeRatio: +edgeRatio.toFixed(3), strongRatio: +strongRatio.toFixed(3), tot });
+  if (!tot) return [];
+  const r = new Float64Array(NB);
+  for (let i = 0; i < NB; i++) r[i] = rowT[i] ? rowE[i] / rowT[i] : 0;
+  const sorted = Array.from(r).sort((a, b) => a - b);
+  const med = sorted[NB >> 1];
+  let best = 0, bestAt = 0;
+  for (let s = 0; s + NW <= NB; s++) {
+    let sum = 0;
+    for (let k = 0; k < NW; k++) sum += r[s + k];
+    const avg = sum / NW;
+    if (avg > best) { best = avg; bestAt = s; }
+  }
+  const edgeRatio = edge / tot;
+  const lift = med > 0.004 ? best / med : (best > 0.05 ? 9 : 0);
+  if (o.dbg) o.dbg.push({ fixed: true, edgeRatio: +edgeRatio.toFixed(3), med: +med.toFixed(3), best: +best.toFixed(3), lift: +lift.toFixed(2), bestAt });
 
-  /* 字的笔画在 45%W×8.5%H 这条里大约贡献 6%~25% 的边缘像素；
-     太平（纯色布料/虚化地面）和太乱（大纹理）都不像水印 */
-  if (edgeRatio < 0.020 || edgeRatio > 0.55) return [];
+  /* 有字：最密的那 12 行明显比整条中位数更密，且本身足够密 */
+  if (best < 0.045) return [];
+  if (lift < 1.30) return [];
 
-  return [{ x0, y0, x1, y1, score: edgeRatio * 10, n: 0, mode: 'fixed-band' }];
+  return [{ x0, y0, x1, y1, score: best * 10, n: Math.round(lift * 10), mode: 'text-band' }];
 }
 
 export function repairBox(px, W, H, box) {
@@ -714,9 +735,13 @@ export default async function handler(req, res) {
   }
 
   const wantW = Math.max(0, Math.min(3000, Number(q.w || 0) || 0));
+  const isWeibo = /(^|\.)sinaimg\.cn$/i.test(u.hostname) || /sinaimg|weibo/i.test(u.hostname);
   let out = null, stats = null;
   try {
-    const r = await repairImage(body, wantW, { strict: q.strict === '1', box: parseBox(q.box) });
+    const r = await repairImage(body, wantW, {
+      strict: q.strict === '1', box: parseBox(q.box),
+      force: q.force === '0' ? false : isWeibo
+    });
     stats = r.stats;
     out = r.buf;
   } catch (e) {
