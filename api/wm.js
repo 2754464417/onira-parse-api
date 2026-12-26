@@ -20,7 +20,7 @@
 import jpeg from 'jpeg-js';
 import sharp from 'sharp';
 
-export const BUILD = 'wm-20261226-51';
+export const BUILD = 'wm-20261226-52';
 
 export const config = { api: { bodyParser: false } };
 
@@ -498,6 +498,206 @@ export function killWhiteGhost(px, W, H, x0, y0, x1, y1) {
   }
 }
 
+
+/* ── Telea 式距离优先补全（纯 JS，无依赖）──────────────────────────────
+ * 镜像修补的通病是「把水印上方的内容复制下来」，遇到底部有文字/数字就直接改错内容
+ * （实测把「20 周岁」修成「30」）。这里改成只补「水印笔画覆盖的那几个像素」：
+ *   1) 用 3x3 的形态学 top-hat 找细亮笔画（水印是白字，宽度 2~3px），再膨胀 1px 吃掉光晕；
+ *   2) 对掩膜像素算「到已知像素的距离」，按距离从外往里逐圈填（chamfer 两遍扫描近似欧氏距离）；
+ *   3) 每个像素取邻域内已知像素的 1/d² 加权平均，权重再乘方向项，向外扩散得更平整；
+ *   4) 填完做一遍沿掩膜的法向平滑 + 补回局部噪点强度，避免出现「磨皮块」或竖向梳齿。
+ * 掩膜占比过大（大 logo / 大字）时返回 null，交回镜像兜底。
+ */
+function teleaRepair(px, W, H, box, opts) {
+  const x0 = Math.max(0, box.x0), x1 = Math.min(W - 1, box.x1);
+  const y0 = Math.max(0, box.y0), y1 = Math.min(H - 1, box.y1);
+  const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+  if (bw < 10 || bh < 5) return null;
+  const N = bw * bh;
+
+  const lum = new Float32Array(N);
+  for (let y = 0; y < bh; y++) {
+    for (let x = 0; x < bw; x++) {
+      const i = ((y0 + y) * W + x0 + x) * 4;
+      lum[y * bw + x] = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+    }
+  }
+  /* top-hat：min3 → max3 的开运算近似，再与原亮度相减 */
+  const er = new Float32Array(N), op = new Float32Array(N);
+  for (let y = 0; y < bh; y++) {
+    for (let x = 0; x < bw; x++) {
+      let m = 1e9;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy; if (yy < 0 || yy >= bh) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx; if (xx < 0 || xx >= bw) continue;
+          const v = lum[yy * bw + xx]; if (v < m) m = v;
+        }
+      }
+      er[y * bw + x] = m;
+    }
+  }
+  for (let y = 0; y < bh; y++) {
+    for (let x = 0; x < bw; x++) {
+      let m = -1e9;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy; if (yy < 0 || yy >= bh) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx; if (xx < 0 || xx >= bw) continue;
+          const v = er[yy * bw + xx]; if (v > m) m = v;
+        }
+      }
+      op[y * bw + x] = m;
+    }
+  }
+  let mask = new Uint8Array(N), cnt = 0;
+  for (let k = 0; k < N; k++) {
+    if (lum[k] - op[k] > 15) { mask[k] = 1; cnt++; }
+  }
+  if (cnt < 6) return null;
+  if (cnt > N * 0.42) return null;              // 面积太大，交回镜像
+
+  const dilate = (m) => {
+    const out = m.slice(); let add = 0;
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        const k = y * bw + x;
+        if (out[k]) continue;
+        let hit = 0;
+        for (let dy = -1; dy <= 1 && !hit; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const yy = y + dy, xx = x + dx;
+            if (yy >= 0 && yy < bh && xx >= 0 && xx < bw && m[yy * bw + xx]) { hit = 1; break; }
+          }
+        }
+        if (hit) { out[k] = 1; add++; }
+      }
+    }
+    return [out, add];
+  };
+  // 膨胀 2 圈带走抗锯齿光晕（1 圈会留半截淡影）
+  for (let g = 0; g < 2; g++) { const [d, a] = dilate(mask); mask = d; cnt += a; }
+  if (cnt > N * 0.45) return null;
+
+  /* 距离变换 + 加权填充（chamfer 两遍，1 / 1.414 近似） */
+  const fill = (m) => {
+    const INF = 1e6, A = 1, B = 1.4142;
+    const dist = new Float32Array(N);
+    for (let k = 0; k < N; k++) dist[k] = m[k] ? INF : 0;
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        const k = y * bw + x;
+        if (!m[k]) continue;
+        let d = dist[k];
+        if (y > 0 && dist[k - bw] + A < d) d = dist[k - bw] + A;
+        if (x > 0 && dist[k - 1] + A < d) d = dist[k - 1] + A;
+        if (y > 0 && x > 0 && dist[k - bw - 1] + B < d) d = dist[k - bw - 1] + B;
+        if (y > 0 && x < bw - 1 && dist[k - bw + 1] + B < d) d = dist[k - bw + 1] + B;
+        dist[k] = d;
+      }
+    }
+    for (let y = bh - 1; y >= 0; y--) {
+      for (let x = bw - 1; x >= 0; x--) {
+        const k = y * bw + x;
+        if (!m[k]) continue;
+        let d = dist[k];
+        if (y < bh - 1 && dist[k + bw] + A < d) d = dist[k + bw] + A;
+        if (x < bw - 1 && dist[k + 1] + A < d) d = dist[k + 1] + A;
+        if (y < bh - 1 && x < bw - 1 && dist[k + bw + 1] + B < d) d = dist[k + bw + 1] + B;
+        if (y < bh - 1 && x > 0 && dist[k + bw - 1] + B < d) d = dist[k + bw - 1] + B;
+        dist[k] = d;
+      }
+    }
+    const order = [];
+    for (let k = 0; k < N; k++) if (m[k]) order.push(k);
+    order.sort((a, b) => dist[a] - dist[b]);
+    const col = new Float32Array(N * 3), known = new Uint8Array(N);
+    for (let k = 0; k < N; k++) {
+      if (m[k]) continue;
+      const i = ((y0 + ((k / bw) | 0)) * W + x0 + (k % bw)) * 4;
+      known[k] = 1;
+      col[k * 3] = px[i]; col[k * 3 + 1] = px[i + 1]; col[k * 3 + 2] = px[i + 2];
+    }
+    const R = 3;
+    for (const k of order) {
+      const y = (k / bw) | 0, x = k % bw;
+      let ws = 0, r = 0, g = 0, b = 0;
+      for (let dy = -R; dy <= R; dy++) {
+        const yy = y + dy; if (yy < 0 || yy >= bh) continue;
+        for (let dx = -R; dx <= R; dx++) {
+          const xx = x + dx; if (xx < 0 || xx >= bw) continue;
+          if (!dx && !dy) continue;
+          const kk = yy * bw + xx;
+          if (!known[kk]) continue;
+          const d2 = dx * dx + dy * dy;
+          const w = 1 / (d2 * Math.sqrt(d2));
+          ws += w; r += col[kk * 3] * w; g += col[kk * 3 + 1] * w; b += col[kk * 3 + 2] * w;
+        }
+      }
+      if (ws > 0) { col[k * 3] = r / ws; col[k * 3 + 1] = g / ws; col[k * 3 + 2] = b / ws; }
+      known[k] = 1;
+    }
+    /* 沿掩膜做 1 遍 5 点平滑，压掉细条纹 */
+    const cp = col.slice();
+    for (const k of order) {
+      const y = (k / bw) | 0, x = k % bw;
+      let r = cp[k * 3] * 2, g = cp[k * 3 + 1] * 2, b = cp[k * 3 + 2] * 2, n = 2;
+      if (y > 0) { const q = k - bw; r += cp[q * 3]; g += cp[q * 3 + 1]; b += cp[q * 3 + 2]; n++; }
+      if (y < bh - 1) { const q = k + bw; r += cp[q * 3]; g += cp[q * 3 + 1]; b += cp[q * 3 + 2]; n++; }
+      if (x > 0) { const q = k - 1; r += cp[q * 3]; g += cp[q * 3 + 1]; b += cp[q * 3 + 2]; n++; }
+      if (x < bw - 1) { const q = k + 1; r += cp[q * 3]; g += cp[q * 3 + 1]; b += cp[q * 3 + 2]; n++; }
+      col[k * 3] = r / n; col[k * 3 + 1] = g / n; col[k * 3 + 2] = b / n;
+    }
+    return col;
+  };
+
+  /* 残差驱动：填完一遍后，凡是「原亮度」还明显偏离补全面的像素，就是没被掩膜盖住的笔画，
+     补进掩膜再填一遍。最多 3 轮，保证水印字形不留半截。 */
+  let col = fill(mask);
+  for (let pass = 0; pass < 2; pass++) {
+    let add = 0;
+    for (let k = 0; k < N; k++) {
+      if (mask[k]) continue;
+      const fl = 0.299 * col[k * 3] + 0.587 * col[k * 3 + 1] + 0.114 * col[k * 3 + 2];
+      if (Math.abs(lum[k] - fl) > 9) { mask[k] = 1; add++; }
+    }
+    if (!add) break;
+    cnt += add;
+    if (cnt > N * 0.45) return null;
+    const [d] = dilate(mask); mask = d;
+    col = fill(mask);
+  }
+
+  /* 局部噪点：用框上方 8 行的逐列标准差，避免「磨皮块」 */
+  let sdSum = 0, sdN = 0;
+  for (let x = 0; x < bw; x++) {
+    const vals = [];
+    for (let k2 = 2; k2 <= 9; k2++) {
+      const ya = y0 - k2; if (ya < 0) continue;
+      const i = (ya * W + x0 + x) * 4;
+      vals.push(0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]);
+    }
+    if (vals.length < 3) continue;
+    const mu = vals.reduce((a, b2) => a + b2, 0) / vals.length;
+    sdSum += Math.sqrt(vals.reduce((a, b2) => a + (b2 - mu) * (b2 - mu), 0) / vals.length);
+    sdN++;
+  }
+  const noise = sdN ? Math.min(4.5, (sdSum / sdN) * 0.45) : 0;
+
+  let marked = 0;
+  for (let k = 0; k < N; k++) {
+    if (!mask[k]) continue;
+    const y = (k / bw) | 0, x = k % bw;
+    const i = ((y0 + y) * W + x0 + x) * 4;
+    const nz = noise ? (Math.random() - 0.5) * 2 * noise : 0;
+    px[i] = Math.max(0, Math.min(255, col[k * 3] + nz)) | 0;
+    px[i + 1] = Math.max(0, Math.min(255, col[k * 3 + 1] + nz)) | 0;
+    px[i + 2] = Math.max(0, Math.min(255, col[k * 3 + 2] + nz)) | 0;
+    marked++;
+  }
+  return { marked, maskRatio: cnt / N, mask, bw, bh };
+}
+
 export function repairBox(px, W, H, box) {
   const padY = Math.max(2, Math.round(H * 0.004));
   const padX = Math.max(3, Math.round(W * 0.006));
@@ -970,7 +1170,113 @@ export async function repairImage(buf, maxW = 0, opts = {}) {
       const src = ((tight.y0 + y) * W + tight.x0) * 4;
       orig0.set(px.subarray(src, src + bw0 * 4), y * bw0 * 4);
     }
-    let r = repairBox(px, W, H, tight);
+    /* 先走 Telea 式距离优先补全：只补笔画，不复制任何画面内容 */
+    let r = null;
+    {
+      const bw1 = tight.x1 - tight.x0 + 1, bh1 = tight.y1 - tight.y0 + 1;
+      const snap = new Uint8Array(bw1 * bh1 * 4);
+      for (let y = 0; y < bh1; y++) {
+        const src = ((tight.y0 + y) * W + tight.x0) * 4;
+        snap.set(px.subarray(src, src + bw1 * 4), y * bw1 * 4);
+      }
+      /* 只有当水印周围是「平的」（墙、天空、纯色底、浅渐变）才用补全；
+         纹理背景（木板、碎石、毛发）上补全必然留一块糊斑，那种情况镜像反而更自然。 */
+      let ringGrad = 0, ringN = 0, ringStd = 0, ringSum = 0, ringSum2 = 0;
+      {
+        const rx0 = Math.max(1, tight.x0 - 8), rx1 = Math.min(W - 2, tight.x1 + 8);
+        const ry0 = Math.max(1, tight.y0 - 8), ry1 = Math.min(H - 2, tight.y1 + 8);
+        for (let y = ry0; y <= ry1; y += 2) {
+          for (let x = rx0; x <= rx1; x += 2) {
+            if (y >= tight.y0 && y <= tight.y1 && x >= tight.x0 && x <= tight.x1) continue;
+            const i = (y * W + x) * 4;
+            const l0 = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+            const i1 = (y * W + x + 1) * 4, i2 = ((y + 1) * W + x) * 4;
+            const l1 = 0.299 * px[i1] + 0.587 * px[i1 + 1] + 0.114 * px[i1 + 2];
+            const l2 = 0.299 * px[i2] + 0.587 * px[i2 + 1] + 0.114 * px[i2 + 2];
+            ringGrad += Math.abs(l1 - l0) + Math.abs(l2 - l0); ringN++;
+            ringSum += l0; ringSum2 += l0 * l0;
+          }
+        }
+        ringGrad = ringN ? ringGrad / ringN : 99;
+        ringStd = ringN ? Math.sqrt(Math.max(0, ringSum2 / ringN - (ringSum / ringN) ** 2)) : 99;
+      }
+      const flatBg = ringGrad < 6.5 && ringStd < 11;
+      const tp = flatBg ? teleaRepair(px, W, H, tight, opts) : null;
+      if (opts.dbg) opts.dbg.push({ ring: +ringGrad.toFixed(1), rstd: +ringStd.toFixed(1) });
+      if (tp) {
+        /* 复检一：掩膜里还有没有亮得刺眼的白（光晕没吃干净） */
+        let resid = 0, maskN = 0;
+        for (let y = 0; y < bh1; y++) {
+          for (let x = 0; x < bw1; x++) {
+            if (!tp.mask[y * bw1 + x]) continue;
+            maskN++;
+            const i = ((tight.y0 + y) * W + tight.x0 + x) * 4;
+            const l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+            if (l > 200) {
+              let ref = 0;
+              for (let k2 = 2; k2 <= 9; k2++) {
+                const ya = tight.y0 - k2; if (ya < 0) continue;
+                const j2 = (ya * W + tight.x0 + x) * 4;
+                ref += 0.299 * px[j2] + 0.587 * px[j2 + 1] + 0.114 * px[j2 + 2];
+              }
+              if (!ref) ref = 120;
+              if (l > ref / 7 + 24) resid++;
+            }
+          }
+        }
+        /* 复检二：逐列均值不能出现高频竖条纹（上次的梳齿就是这里冒出来的） */
+        let oc = 0, ocs = 0;
+        const colMean = new Float32Array(bw1);
+        const colHas = new Uint8Array(bw1);
+        for (let x = 0; x < bw1; x++) {
+          let s3 = 0, n3 = 0;
+          for (let y = 0; y < bh1; y++) {
+            if (!tp.mask[y * bw1 + x]) continue;
+            const i = ((tight.y0 + y) * W + tight.x0 + x) * 4;
+            s3 += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; n3++;
+          }
+          if (n3) { colMean[x] = s3 / n3; colHas[x] = 1; }
+        }
+        for (let x = 1; x < bw1 - 1; x++) {
+          if (!colHas[x] || !colHas[x - 1] || !colHas[x + 1]) continue;
+          oc += Math.abs(colMean[x - 1] - 2 * colMean[x] + colMean[x + 1]); ocs++;
+        }
+        const comb = ocs ? oc / ocs : 0;
+        /* 补完之后框内如果反而更「花」（涂抹斑、糊字），说明这块底不干净，退回镜像 */
+        let fsd = 0, fsdN = 0, fs = 0, fs2 = 0;
+        for (let y = 0; y < bh1; y++) {
+          for (let x = 0; x < bw1; x++) {
+            const i = ((tight.y0 + y) * W + tight.x0 + x) * 4;
+            const l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+            fs += l; fs2 += l * l; fsdN++;
+          }
+        }
+        fsd = fsdN ? Math.sqrt(Math.max(0, fs2 / fsdN - (fs / fsdN) ** 2)) : 0;
+        /* 补全出来的面必须和框外底色一个水平：任何一块明显偏亮/偏暗（淡影、糊斑）都退回镜像 */
+        const ringMean = ringN ? ringSum / ringN : 0;
+        let dev = 0;
+        for (let y = 0; y < bh1; y++) {
+          for (let x = 0; x < bw1; x++) {
+            const i = ((tight.y0 + y) * W + tight.x0 + x) * 4;
+            const l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+            const s0 = Math.abs(l - ringMean); if (s0 > dev) dev = s0;
+          }
+        }
+        const okResid = resid <= Math.max(8, maskN * 0.12);
+        const okComb = comb <= 16 && fsd <= Math.max(7, ringStd * 1.9) && dev <= 26;
+        if (okResid && okComb) {
+          r = { marked: tp.marked, box: tight, mode: 'telea' };
+          if (opts.dbg) opts.dbg.push({ tl: +tp.maskRatio.toFixed(3), resid, comb: +comb.toFixed(2), fsd: +fsd.toFixed(1), dev: +dev.toFixed(0) });
+        } else {
+          for (let y = 0; y < bh1; y++) {
+            const dst = ((tight.y0 + y) * W + tight.x0) * 4;
+            px.set(snap.subarray(y * bw1 * 4, (y + 1) * bw1 * 4), dst);
+          }
+          if (opts.dbg) opts.dbg.push({ tlrej: +tp.maskRatio.toFixed(3), resid, comb: +comb.toFixed(2), fsd: +fsd.toFixed(1), dev: +dev.toFixed(0) });
+        }
+      }
+    }
+    if (!r) r = repairBox(px, W, H, tight);
     if (b.mode === 'corner-band' || b.mode === 'center-band') {
       const ring = 10;
       let risky = 0;
@@ -995,7 +1301,7 @@ export async function repairImage(buf, maxW = 0, opts = {}) {
     /* 「复制重影」闸：镜像会把上方的图案（图标、衣角、猫狗）复制一条贴到底部，
        成图上一眼就能看出来。这里比较「修补后框内的边缘强度」和「框上方同样大小的一条」，
        明显更「花」就认定是复制出来的新内容，直接还原成原像素，宁可不修也不留重影。 */
-    if (r.marked) {
+    if (r.marked && r.mode !== 'telea') {
       const grad = (y0, x0, bw, bh) => {
         let g = 0, n = 0;
         for (let y = y0; y < y0 + bh - 1; y++) {
